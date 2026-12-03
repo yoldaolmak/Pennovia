@@ -2,7 +2,7 @@
 
 Pennovia is a public Python author-voice toolkit: **Core + CLI + local Studio**. All interfaces use the same ingestion, analysis, generation, audit and export code.
 
-**Scope:** improve working capabilities. Preserve CLI behavior and `VoiceProfile` schema v1. Do not add a second engine, hosted service, database or unrelated product integration without a demonstrated need.
+**Scope and judgment:** improve working author-voice capabilities, not generic prose polish. Separate voice from topic, genre, imitation and factual authority; preserve the author's intended meaning and editorial control. Compare authentic voice fidelity and readability against a meaningful baseline using lawful samples and independent author/editor judgments when available. A profile match or synthetic score does not establish authorship, consent or superior writing. Preserve CLI behavior and `VoiceProfile` schema v1. Do not add a second engine, hosted service, database or unrelated product integration without a demonstrated need.
 
 **Modules:** `pennovia/ingestion/`, `pennovia/voice/`, `pennovia/audit.py`, `pennovia/exporter/`, `pennovia/cli.py`, `pennovia/studio/`.
 
@@ -19,3 +19,18 @@ Tests must run without real provider keys. Use synthetic or licensed samples; ne
 Studio stays loopback-only; it exports WordPress **drafts**. CLI publication requires explicit `--publish`; the Python API also supports explicit publishing. Other products integrate through the [Python API](docs/API.md), not Studio endpoints.
 
 Keep changes small, check relevant docs against actual behavior and preserve documented limitations.
+
+## Interactive Continuation — Mandatory
+
+Every user-facing final response in an ongoing GOAL-oriented session must end with one native, clickable **Devam et** button where supported. Its prompt must be dynamically determined through independent reasoning, never a fixed generic continuation loop.
+
+- Evaluate the current GOAL, verified progress, unresolved problems, ownership and available evidence. Refresh relevant current sources only as needed. Understand the real problem and its root cause before choosing a solution.
+- Compare viable alternatives (including reuse, deferral and no action) by goal impact, economic or user value, opportunity cost, feasibility, risk and authority. Select the highest-value authorized next whole outcome and complete it through meaningful verification.
+- Preserve previous decisions, acceptance criteria and negative results. Challenge assumptions with counterevidence; distinguish evidence from hypotheses and proposals from verified outcomes.
+- Never repeat completed work or mechanically retry blocked operations. Resolve root causes rather than introduce temporary workarounds. Prefer existing capabilities and the smallest durable solution.
+- A WAIT/HOLD (including pending CI, review, runner, access or dependency) blocks only the affected action. An explicit authorized whole-GOAL hold, or a prerequisite that genuinely applies to the whole GOAL, overrides continuation; do not work around it. Record the pending gate once; inspect remaining authorized work within the active GOAL and select the highest-value independent executable outcome, including verified engineering debt, product utility or root-cause resolution. Execute it now when possible. Do not hand off your own authorized responsibility as a substitute for execution; retain outcome ownership and respect other owners' write scopes. Revisit the blocked action only on new decision-changing evidence; no duplicate tasks, PRs or needless work.
+- Replan when material evidence changes. Stop the GOAL only when complete, all worthwhile authorized in-scope work is exhausted, or a binding whole-GOAL hold or prerequisite applies. An action-specific owner decision, grant or risk stops that action only. Report results, evidence, limitations and consequential decisions concisely.
+
+The button must be last, after the result and limitations. Its submitted instruction must name the current GOAL or relevant unresolved problem, the next meaningful action and any material acceptance or authority constraints; use the actual evidence rather than a generic "continue" command. Before emitting the button, verify its prompt selects a concrete executable next outcome even if a previous gate is pending. Unless a binding whole-GOAL hold or prerequisite applies, a wait/poll-only prompt is invalid while any independent authorized in-scope work remains. Only if all valuable authorized in-scope paths are exhausted or such a whole-GOAL hold applies may continuation be conditional on new decision-changing evidence or a new authorized GOAL; state why. Do not poll unchanged state. If native actions are unavailable, provide the same instruction in plain text and never fake a button. The action submits a new user turn; it does not itself execute work, run in the background, grant authority, authorize spending, disclosure or publication, or bypass existing security, scientific, legal, CI or human-acceptance gates. Scheduled reports need no button.
+
+**Core continuation principle:** Continue toward the GOAL through independent judgment, not mechanical task execution.
