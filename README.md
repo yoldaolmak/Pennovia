@@ -10,6 +10,10 @@ Pennovia is an open-source author-voice engine. It studies the measurable patter
 
 [![CI](https://github.com/yoldaolmak/Pennovia/actions/workflows/ci.yml/badge.svg)](https://github.com/yoldaolmak/Pennovia/actions/workflows/ci.yml) · [v0.2.0 alpha](https://github.com/yoldaolmak/Pennovia/releases/tag/v0.2.0) · Python 3.10+ · MIT
 
+## Product licensing
+
+The existing Python engine, CLI and Studio remain MIT licensed. Planned WordPress Free and paid Pro plugin versions will be GPL-2.0-or-later; independently developed, separately operated Cloud/API technology is intended to be proprietary. These planned products are not part of the current release. Existing MIT grants and applicable third-party licenses remain intact. See [Legal](LEGAL.md).
+
 ## Install
 
 ```bash
