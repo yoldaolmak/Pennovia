@@ -1,6 +1,10 @@
 # Legal notes
 
-Pennovia is provided under the MIT License (see [LICENSE](LICENSE)).
+The existing Pennovia Python engine, CLI and Studio are provided under the MIT License (see [LICENSE](LICENSE)). Previously granted MIT rights remain intact.
+
+## Product licensing policy (2026-12-09)
+
+Future distributed Pennovia WordPress Free and Pro plugin versions will use GPL-2.0-or-later. Paid subscriptions may cover features, updates, support and hosted services without restricting GPL redistribution rights. Independently developed and separately operated Cloud/API server technology is intended to be proprietary, subject to applicable component licenses and existing grants. This policy does not relicense the existing MIT engine, override third-party rights, or announce an available plugin or hosted service.
 
 Use corpus texts that you own or are authorized to process. Copyright and privacy permissions vary by work and jurisdiction; purchasing a copy does not necessarily authorize every reuse.
 
