@@ -1,9 +1,5 @@
 # Contributor and agent guide
 
-For Founder-authorized internal Decivate work only, consult [corporate AGENTS.md](https://github.com/yoldaolmak/Decivate/blob/main/AGENTS.md) for GOAL continuation guidance; local reviewed rules and existing grants prevail, and the reference grants no authority.
-
-**Founder context limit (binding):** Do not request or enumerate ACTONET/MCP tool schemas; use only the already-available task-specific tool contract, or stop if unavailable. Never read the retired Decivate omnibus issue (no. 2) or its comment history. Start with active task, latest scoped checkpoint, exact PR SHA, independent acceptance evidence and current authority/blockers. Stop before context saturation.
-
 [Capability roadmap](docs/ROADMAP.md) gives direct scoped development and acceptance criteria within this standing contract.
 
 Pennovia is a public Python author-voice toolkit: **Core + CLI + local Studio**. All interfaces use the same ingestion, analysis, generation, audit and export code.
