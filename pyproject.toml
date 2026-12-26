@@ -8,7 +8,7 @@ version = "0.2.0"
 description = "Pennovia: author voice profiling and assisted drafting"
 readme = "README.md"
 license = "MIT"
-requires-python = ">=3.10"
+requires-python = ">=3.12"
 keywords = ["nlp", "stylometry", "voice", "writing", "ai", "content-generation"]
 classifiers = [
     "Development Status :: 3 - Alpha",
