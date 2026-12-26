@@ -30,7 +30,10 @@ else:
     from live_model import MODEL, OLLAMA, _model_digest, _download_source, select_chapters
 
 
-from validation.paired_budget import paired_max_tokens
+if __package__:
+    from .paired_budget import paired_max_tokens
+else:
+    from paired_budget import paired_max_tokens
 
 MAX_TOKENS = paired_max_tokens()  # identical model decoding budget for both arms
 
