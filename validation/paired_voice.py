@@ -23,8 +23,10 @@ from pennovia.voice.generator import (
 )
 from pennovia.voice.integrity import repeated_fourgram_share
 if __package__:
+    from .corpus_diagnostics import diagnose_corpus
     from .live_model import MODEL, OLLAMA, _model_digest, _download_source, select_chapters
 else:
+    from corpus_diagnostics import diagnose_corpus
     from live_model import MODEL, OLLAMA, _model_digest, _download_source, select_chapters
 
 
@@ -274,10 +276,22 @@ def main() -> None:
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
     cases = load_cases()
+    corpus_diagnostics = {
+        case.identifier: diagnose_corpus(case.training, (case.held_out,))
+        for case in cases
+    }
     if args.source_only:
         print(json.dumps({"cases": [case.identifier for case in cases],
                           "languages": [case.language for case in cases],
-                          "source_verified": True}))
+                          "source_verified": True,
+                          "corpus_diagnostics": corpus_diagnostics}))
+    contaminated_cases = [
+        identifier for identifier, diagnostics in corpus_diagnostics.items()
+        if diagnostics["cross_split_duplicate_detected"]
+    ]
+    if contaminated_cases:
+        parser.error("training and held-out samples overlap in " + ", ".join(contaminated_cases))
+    if args.source_only:
         return
     digest = _model_digest()
     report = {
@@ -298,6 +312,7 @@ def main() -> None:
         report["cases"].append({
             "id": case.identifier, "author": case.author, "language": case.language,
             "source_manifest": case.sources,
+            "corpus_diagnostics": corpus_diagnostics[case.identifier],
             "training_words": [len(text.split()) for text in case.training],
             "holdout_words": len(case.held_out.split()),
             "holdout_sha256": hashlib.sha256(case.held_out.encode()).hexdigest(),
