@@ -30,7 +30,9 @@ else:
     from live_model import MODEL, OLLAMA, _model_digest, _download_source, select_chapters
 
 
-MAX_TOKENS = 640  # identical model decoding budget for both arms
+from validation.paired_budget import paired_max_tokens
+
+MAX_TOKENS = paired_max_tokens()  # identical model decoding budget for both arms
 
 
 TURKISH_STORIES = (
