@@ -99,6 +99,29 @@ def test_fixed_source_allowlist_rejects_unapproved_url_without_network(monkeypat
         paired._fixed_source("https://example.org/secret")
 
 
+def test_local_model_selection_requires_exact_installed_tag(monkeypatch):
+    class Inventory:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            return False
+
+        def get(self, url, **kwargs):
+            assert url == paired.OLLAMA + '/api/tags'
+            assert not self.trust_env
+            assert kwargs['allow_redirects'] is False
+            return SimpleNamespace(
+                raise_for_status=lambda: None,
+                json=lambda: {'models': [{'name': 'fixture:large', 'digest': 'a' * 64}]},
+            )
+
+    monkeypatch.setattr(paired.requests, 'Session', Inventory)
+    assert paired._installed_digest('fixture:large') == 'a' * 64
+    with pytest.raises(RuntimeError, match='absent.*fixture:small'):
+        paired._installed_digest('fixture:small')
+
+
 def test_neutral_model_run_is_local_and_proxy_free(monkeypatch):
     class MockSession:
         trust_env = True

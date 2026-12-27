@@ -274,8 +274,26 @@ def evaluate_pair(styled: str, neutral: str, case: Case,
     }
 
 
+def _installed_digest(model: str) -> str:
+    """Require an exact local tag before sending any benchmark prompts."""
+    with requests.Session() as session:
+        session.trust_env = False
+        response = session.get(f"{OLLAMA}/api/tags", timeout=15, allow_redirects=False)
+        response.raise_for_status()
+        for entry in response.json().get("models", []):
+            if entry.get("name") == model:
+                digest = entry.get("digest")
+                if isinstance(digest, str) and len(digest) >= 32:
+                    return digest
+                raise RuntimeError(f"Missing local model digest for {model}")
+    raise RuntimeError(f"Required model absent from local Ollama inventory: {model}")
+
+
 def main() -> None:
+    global MODEL
     parser = argparse.ArgumentParser()
+    parser.add_argument("--model", default=MODEL,
+                        help="Exact authorized, already installed local Ollama tag for both arms")
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--source-only", action="store_true")
     args = parser.parse_args()
@@ -298,7 +316,8 @@ def main() -> None:
         parser.error("training and held-out samples overlap in " + ", ".join(contaminated_cases))
     if args.source_only:
         return
-    digest = _model_digest()
+    MODEL = args.model
+    digest = _installed_digest(MODEL)
     report = {
         "status": "paired_exploratory_model_executed",
         "timestamp_utc": datetime.now(timezone.utc).isoformat(),
