@@ -9,6 +9,7 @@ import hashlib
 import json
 import random
 import re
+import sys
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -159,23 +160,31 @@ def _neutral(topic: str, language: str,
         "from real people, concrete dates, or verified firsthand encounters. "
         "Follow the user's 180-260 word target rather than padding."
     )
+    receipt = _paired_chat(MODEL, system, topic, seed)
+    return receipt if return_metadata else receipt.text
+
+
+def _paired_chat(model: str, system: str, user: str, seed: int | None,
+                 *, private: bool = False) -> OllamaGeneration:
     options = {"num_predict": MAX_TOKENS}
     if seed is not None:
         options["seed"] = seed
+    redirect_policy = {"allow_redirects": False} if private else {}
     with requests.Session() as session:
         session.trust_env = False
         response = session.post(
             f"{OLLAMA}/api/chat", json={
-                "model": MODEL, "messages": [
+                "model": model, "messages": [
                     {"role": "system", "content": system},
-                    {"role": "user", "content": topic},
+                    {"role": "user", "content": user},
                 ], "stream": False,
                 "options": options,
-            }, timeout=300,
+            }, timeout=300, **redirect_policy,
         )
+        if private and response.status_code != 200:
+            raise RuntimeError("Private local Ollama chat did not return HTTP 200")
         response.raise_for_status()
-        receipt = _ollama_receipt(response.json())
-        return receipt if return_metadata else receipt.text
+        return _ollama_receipt(response.json())
 
 
 def _fingerprint(text: str, language: str) -> dict[str, float]:
@@ -291,6 +300,13 @@ def _installed_digest(model: str) -> str:
 
 def main() -> None:
     global MODEL
+    if sys.argv[1:2] == ["private-local"]:
+        if __package__:
+            from .private_paired_voice import main as private_main
+        else:
+            from private_paired_voice import main as private_main
+        private_main(sys.argv[2:])
+        return
     parser = argparse.ArgumentParser()
     parser.add_argument("--model", default=MODEL,
                         help="Exact authorized, already installed local Ollama tag for both arms")
