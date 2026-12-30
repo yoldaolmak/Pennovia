@@ -11,16 +11,31 @@ from random import SystemRandom
 import requests
 
 from pennovia.content_types.registry import get as get_type
-from pennovia.voice.analyzer import analyze
+from pennovia.voice.analyzer import _detect_language, analyze
 from pennovia.voice.facts import FactPacket
 from pennovia.voice.generator import _build_prompt
+from pennovia.voice.integrity import repeated_fourgram_share
 
 if __package__:
     from .corpus_diagnostics import diagnose_corpus
-    from .paired_voice import MAX_TOKENS, Case, _installed_digest, _paired_chat, evaluate_pair
+    from .paired_voice import (
+        MAX_TOKENS,
+        Case,
+        _installed_digest,
+        _paired_chat,
+        copied_long_span,
+        evaluate_pair,
+    )
 else:
     from corpus_diagnostics import diagnose_corpus
-    from paired_voice import MAX_TOKENS, Case, _installed_digest, _paired_chat, evaluate_pair
+    from paired_voice import (
+        MAX_TOKENS,
+        Case,
+        _installed_digest,
+        _paired_chat,
+        copied_long_span,
+        evaluate_pair,
+    )
 
 SCHEMA = "graphova.private_voice_candidate_manifest.v1"
 SCHEMA_V2 = "graphova.private_voice_candidate_manifest.v2"
@@ -563,6 +578,393 @@ def _split(memberships, documents):
     return training, holdouts, diagnostics
 
 
+MIN_SOURCE_SLICE_WORDS = 60
+MIN_STYLE_BUDGET_WORDS = 120
+
+
+def _load_role_hierarchy(hierarchy_path, expected_digest, memberships):
+    """Load and validate an operator-pinned role hierarchy JSON as an exact full partition."""
+    if not isinstance(expected_digest, str) or not SHA256.fullmatch(expected_digest):
+        raise Hold("Role hierarchy requires a valid pinned SHA-256")
+    path = _private_path(hierarchy_path)
+    if not path.is_file():
+        raise Hold("Missing or invalid private role hierarchy file")
+    raw = path.read_bytes()
+    if hashlib.sha256(raw).hexdigest() != expected_digest:
+        raise Hold("Role hierarchy file does not match its authenticated SHA-256")
+    try:
+        data = _json(raw)
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise Hold("Role hierarchy file is not valid UTF-8 JSON") from exc
+    if not isinstance(data, dict) or not data:
+        raise Hold("Role hierarchy must be a non-empty JSON object mapping parent roles to member roles")
+    known_profiles = set(memberships)
+    hierarchy = {}
+    profile_to_parent = {}
+    for parent, members in data.items():
+        if not isinstance(parent, str) or not PROFILE.fullmatch(parent) or parent not in known_profiles:
+            raise Hold("Role hierarchy references an unknown or invalid parent role")
+        if not isinstance(members, list) or not members:
+            raise Hold("Role hierarchy parent group must be a non-empty list of member roles")
+        seen_in_group = set()
+        for member in members:
+            if not isinstance(member, str) or member not in known_profiles:
+                raise Hold("Role hierarchy references an unknown or invalid member role")
+            if member in seen_in_group:
+                raise Hold("Duplicate member role in role hierarchy")
+            if member in profile_to_parent:
+                raise Hold("Role hierarchy member appears in multiple parent groups")
+            seen_in_group.add(member)
+            profile_to_parent[member] = parent
+        if parent not in seen_in_group:
+            raise Hold("Role hierarchy parent must be included in its own member group")
+        hierarchy[parent] = list(members)
+    if set(profile_to_parent) != known_profiles:
+        raise Hold("Role hierarchy must form an exact full partition of candidate profiles")
+    return hierarchy, profile_to_parent
+
+
+def _hierarchy_source_pools(profile, parent, hierarchy, training, holdouts, documents, diagnostics):
+    """Return deduped, holdout-free (mode_units, group_extra_units) for a target profile."""
+    all_holdouts = set(holdouts.values())
+    mode_units = list(training[profile])
+    if set(mode_units) & all_holdouts:
+        raise Hold("Holdout source leaked into independent training")
+    units = sorted(documents)
+    by_id = dict(zip((item["id"] for item in diagnostics["documents"]), units, strict=True))
+    dup_pairs = set()
+    for match in diagnostics["duplicate_matches"]:
+        left, right = (by_id[identifier] for identifier in match["documents"])
+        dup_pairs.add((left, right))
+        dup_pairs.add((right, left))
+    ordered_members = []
+    if parent != profile:
+        ordered_members.append(parent)
+    ordered_members.extend(sorted(member for member in hierarchy[parent] if member not in (profile, parent)))
+    accepted = list(mode_units)
+    accepted_set = set(mode_units)
+    group_extra_units = []
+    for member in ordered_members:
+        for unit in training[member]:
+            if unit in all_holdouts or unit in accepted_set:
+                continue
+            if any((unit, existing) in dup_pairs for existing in accepted):
+                continue
+            accepted.append(unit)
+            accepted_set.add(unit)
+            group_extra_units.append(unit)
+    if set(group_extra_units) & all_holdouts:
+        raise Hold("Holdout source leaked into hierarchy training")
+    return mode_units, group_extra_units
+
+
+def _excerpt_words(text, words):
+    """Keep the first fixed number of whitespace words while preserving paragraph breaks."""
+    if type(words) is not int or words <= 0:
+        raise Hold("Style-evidence slice word count must be a positive integer")
+    spans = list(re.finditer(r"\S+", text))
+    if len(spans) < words:
+        raise Hold("Source document has fewer words than required for style-evidence budget")
+    return text[:spans[words - 1].end()].strip()
+
+
+def _allocate_balanced_words(units, documents, budget_words):
+    """Deterministically allocate an exact whitespace-word budget across source units."""
+    if type(budget_words) is not int or budget_words <= 0:
+        raise Hold("Style-evidence word budget must be a positive integer")
+    if not units:
+        raise Hold("No eligible source units available for style-evidence budget")
+    available = {unit: len(documents[unit].split()) for unit in units}
+    if sum(available.values()) < budget_words:
+        raise Hold("Style-evidence word budget is not achievable from available sources")
+    max_sources = max(1, budget_words // MIN_SOURCE_SLICE_WORDS)
+    selected = list(units[:max_sources])
+    if sum(available[unit] for unit in selected) < budget_words:
+        for unit in units[max_sources:]:
+            selected.append(unit)
+            if sum(available[u] for u in selected) >= budget_words:
+                break
+    if sum(available[unit] for unit in selected) < budget_words:
+        raise Hold("Style-evidence word budget is not achievable from selected sources")
+    alloc = {unit: 0 for unit in selected}
+    remaining = budget_words
+    active = list(selected)
+    while remaining > 0 and active:
+        share = remaining // len(active)
+        if share == 0:
+            progressed = False
+            for unit in active:
+                if remaining == 0:
+                    break
+                if alloc[unit] < available[unit]:
+                    alloc[unit] += 1
+                    remaining -= 1
+                    progressed = True
+            if not progressed:
+                break
+        else:
+            for unit in active:
+                capacity = available[unit] - alloc[unit]
+                add = min(share, capacity)
+                alloc[unit] += add
+                remaining -= add
+            active = [unit for unit in active if alloc[unit] < available[unit]]
+    if remaining != 0 or sum(alloc.values()) != budget_words:
+        raise Hold("Style-evidence word budget could not be allocated exactly")
+    if any(count <= 0 for count in alloc.values()):
+        raise Hold("Style-evidence allocation produced an empty source slice")
+    return alloc
+
+
+def _select_bounded_evidence(mode_units, group_extra_units, documents, *, requested_budget=None):
+    """Select equal-word, source-balanced excerpts for independent and hierarchy arms."""
+    ind_total = sum(len(documents[unit].split()) for unit in mode_units)
+    hier_total = ind_total + sum(len(documents[unit].split()) for unit in group_extra_units)
+    max_shared = min(ind_total, hier_total)
+    if requested_budget is not None:
+        if type(requested_budget) is not int or requested_budget < MIN_STYLE_BUDGET_WORDS:
+            raise Hold(f"Style-evidence word budget must be an integer >= {MIN_STYLE_BUDGET_WORDS}")
+        if requested_budget > max_shared:
+            raise Hold("Requested style-evidence word budget is not achievable for both arms")
+        budget_words = requested_budget
+    else:
+        if max_shared < MIN_STYLE_BUDGET_WORDS:
+            raise Hold("Style-evidence word budget is below minimum threshold")
+        budget_words = max_shared
+    ind_alloc = _allocate_balanced_words(mode_units, documents, budget_words)
+    if group_extra_units:
+        extra_total = sum(len(documents[unit].split()) for unit in group_extra_units)
+        parent_target = min(budget_words // 2, extra_total)
+        mode_target = budget_words - parent_target
+        if mode_target <= 0 or parent_target <= 0:
+            raise Hold("Style-evidence budget cannot be balanced across mode and parent-group sources")
+        hier_mode_alloc = _allocate_balanced_words(mode_units, documents, mode_target)
+        hier_extra_alloc = _allocate_balanced_words(group_extra_units, documents, parent_target)
+        hier_alloc = {**hier_mode_alloc, **hier_extra_alloc}
+    else:
+        hier_alloc = _allocate_balanced_words(mode_units, documents, budget_words)
+    ind_excerpts = tuple(_excerpt_words(documents[unit], count) for unit, count in ind_alloc.items())
+    hier_excerpts = tuple(_excerpt_words(documents[unit], count) for unit, count in hier_alloc.items())
+    ind_words = sum(len(text.split()) for text in ind_excerpts)
+    hier_words = sum(len(text.split()) for text in hier_excerpts)
+    if ind_words != budget_words or hier_words != budget_words:
+        raise Hold("Style-evidence word budget parity check failed")
+    return budget_words, ind_alloc, ind_excerpts, hier_alloc, hier_excerpts
+
+
+def _strip_descriptive_distance(checks):
+    cleaned = dict(checks)
+    for key in ("styled_heldout_distance", "neutral_heldout_distance",
+                "styled_better_on_descriptive_distance"):
+        cleaned.pop(key, None)
+    return cleaned
+
+
+def _evaluate_triplet(results, case, facts):
+    """Evaluate a matched neutral/independent/hierarchy triplet without ranking winners."""
+    neutral = results["neutral"]
+    independent = results["independent"]
+    hierarchy_res = results["hierarchy"]
+    pairwise = {
+        "independent_vs_neutral": _strip_descriptive_distance(
+            evaluate_pair(
+                independent.text, neutral.text, case,
+                independent.completion_status, neutral.completion_status,
+            )
+        ),
+        "hierarchy_vs_neutral": _strip_descriptive_distance(
+            evaluate_pair(
+                hierarchy_res.text, neutral.text, case,
+                hierarchy_res.completion_status, neutral.completion_status,
+            )
+        ),
+        "hierarchy_vs_independent": _strip_descriptive_distance(
+            evaluate_pair(
+                hierarchy_res.text, independent.text, case,
+                hierarchy_res.completion_status, independent.completion_status,
+            )
+        ),
+    }
+    arm_receipts = {}
+    fact_reasons = []
+    for arm in ("neutral", "independent", "hierarchy"):
+        result = results[arm]
+        repeated_share, _, _ = repeated_fourgram_share(result.text)
+        fact_check = facts.review_references(result.text) if facts else None
+        if fact_check and fact_check["unknown_ids"]:
+            fact_reasons.append(f"{arm}_unknown_fact_id")
+        arm_receipts[arm] = {
+            "completion_status": result.completion_status,
+            "done_reason": result.done_reason,
+            "prompt_tokens": result.prompt_tokens,
+            "generated_tokens": result.generated_tokens,
+            "word_count": len(result.text.split()),
+            "detected_language": _detect_language(result.text),
+            "12gram_source_copy": copied_long_span(result.text, case.training),
+            "repeated_fourgram_share": repeated_share,
+            "fact_reference_check": fact_check,
+        }
+    pair_reasons = sorted({
+        f"{pair_name}:{reason}"
+        for pair_name, item in pairwise.items()
+        for reason in item["invalid_reasons"]
+    })
+    all_reasons = pair_reasons + fact_reasons
+    eligible = all(item["eligible_for_style_comparison"] for item in pairwise.values()) and not fact_reasons
+    checks = {
+        "pairwise": pairwise,
+        "eligible_for_three_arm_comparison": eligible,
+        "invalid_reasons": all_reasons,
+    }
+    return checks, arm_receipts
+
+
+def _run_three_arm_trial(
+    args, output, documents, training, holdouts, diagnostics,
+    hierarchy, profile_to_parent, system, topic, facts, digest,
+):
+    all_holdouts = set(holdouts.values())
+    prepared = {}
+    for profile in sorted(training):
+        parent = profile_to_parent[profile]
+        mode_units, group_extra_units = _hierarchy_source_pools(
+            profile, parent, hierarchy, training, holdouts, documents, diagnostics,
+        )
+        budget_words, ind_alloc, ind_excerpts, hier_alloc, hier_excerpts = _select_bounded_evidence(
+            mode_units, group_extra_units, documents, requested_budget=args.style_budget_words,
+        )
+        if (set(ind_alloc) | set(hier_alloc)) & all_holdouts:
+            raise Hold("Holdout source leaked into three-arm training selection")
+        prepared[profile] = (
+            parent, mode_units, group_extra_units,
+            budget_words, ind_alloc, ind_excerpts, hier_alloc, hier_excerpts,
+        )
+    randomizer = SystemRandom()
+    profiles = list(training)
+    randomizer.shuffle(profiles)
+    reference_keys = {profile: f"R{index}" for index, profile in enumerate(profiles, 1)}
+    parents = list(hierarchy)
+    randomizer.shuffle(parents)
+    group_keys = {parent: f"G{index}" for index, parent in enumerate(parents, 1)}
+    randomizer.shuffle(profiles)
+    drafts, answer_key, rows, receipts = {}, {}, [], {}
+    for index, profile in enumerate(profiles, 1):
+        triplet_id = f"T{index}"
+        (
+            parent, mode_units, group_extra_units,
+            budget_words, ind_alloc, ind_excerpts, hier_alloc, hier_excerpts,
+        ) = prepared[profile]
+        ind_voice = analyze(ind_excerpts, language="tr")
+        hier_voice = analyze(hier_excerpts, language="tr")
+        ind_system, ind_topic = _build_prompt(ind_voice, "story", topic, matched_system=system)
+        hier_system, hier_topic = _build_prompt(hier_voice, "story", topic, matched_system=system)
+        prompts = {
+            "neutral": (system, topic),
+            "independent": (ind_system, ind_topic),
+            "hierarchy": (hier_system, hier_topic),
+        }
+        seed = randomizer.randrange(2**31)
+        arms = list(prompts)
+        randomizer.shuffle(arms)
+        results = {arm: _paired_chat(args.model, *prompts[arm], seed, private=True) for arm in arms}
+        # Screen all arms against every admitted text, including unseen references.
+        case = Case(triplet_id, "unknown", "tr", tuple(documents.values()),
+                    documents[holdouts[profile]], ())
+        triplet_checks, arm_receipts = _evaluate_triplet(results, case, facts)
+        arm_receipts["independent"].update({
+            "selected_source_ids": list(ind_alloc),
+            "source_word_allocations": ind_alloc,
+            "selected_words": sum(ind_alloc.values()),
+            "analyzed_word_tokens": ind_voice.total_words,
+        })
+        arm_receipts["hierarchy"].update({
+            "parent_role": parent,
+            "mode_source_ids": [unit for unit in hier_alloc if unit in mode_units],
+            "parent_group_source_ids": [unit for unit in hier_alloc if unit in group_extra_units],
+            "selected_source_ids": list(hier_alloc),
+            "source_word_allocations": hier_alloc,
+            "selected_words": sum(hier_alloc.values()),
+            "analyzed_word_tokens": hier_voice.total_words,
+        })
+        answer_key[triplet_id] = {
+            "target_reference": reference_keys[profile],
+            "target_group": group_keys[parent],
+            "conditions": dict(zip(("A", "B", "C"), arms, strict=True)),
+        }
+        receipts[triplet_id] = {
+            "seed": seed,
+            "style_budget": {
+                "budget_words": budget_words,
+                "independent_words": sum(ind_alloc.values()),
+                "hierarchy_words": sum(hier_alloc.values()),
+                "parity_verified": sum(ind_alloc.values()) == sum(hier_alloc.values()) == budget_words,
+            },
+            "checks": triplet_checks,
+            "arms": arm_receipts,
+        }
+        for label, arm in zip(("A", "B", "C"), arms, strict=True):
+            filename = f"{triplet_id}-{label}.txt"
+            drafts[filename] = results[arm].text
+            rows.append({
+                "draft": filename,
+                "closest_reference_or_group_or_uncertain": None,
+                "turkish_naturalness_1_to_5": None,
+                "experience_fidelity_1_to_5": None,
+                "usefulness_1_to_5": None,
+                "unsupported_claims": None,
+                "notes": None,
+            })
+    if _installed_digest(args.model) != digest:
+        raise Hold("The installed model digest changed during evaluation")
+    blind = output / "blind-review"
+    blind.mkdir(mode=0o700)
+    _write(blind / "brief.txt", topic)
+    for profile, reference in reference_keys.items():
+        _write(blind / f"{reference}.txt", documents[holdouts[profile]])
+    for filename, text in drafts.items():
+        _write(blind / filename, text)
+    anonymized_groups = {
+        group_keys[parent]: sorted(reference_keys[member] for member in members)
+        for parent, members in sorted(hierarchy.items(), key=lambda item: group_keys[item[0]])
+    }
+    _write(blind / "review.json", {
+        "instructions": "Review each draft independently. For voice classification, choose the "
+        "closest reference ID (R#), reference group (G#), or 'uncertain'. Rate Turkish "
+        "naturalness, experience fidelity to the brief, and usefulness separately from 1 (poor) "
+        "to 5 (strong). Flag invented visits, memories, or unsupported facts. Record a reviewer "
+        "ID and explain uncertain ratings.",
+        "reference_groups": anonymized_groups,
+        "reviewer_id": None,
+        "drafts": rows,
+    })
+    _write(output / "answer-key.json", {
+        "references": {label: profile for profile, label in reference_keys.items()},
+        "groups": {
+            group_keys[parent]: {"parent": parent, "members": list(members)}
+            for parent, members in sorted(hierarchy.items(), key=lambda item: group_keys[item[0]])
+        },
+        "triplets": answer_key,
+    })
+    evidence = {
+        "status": "awaiting_independent_review",
+        "mode": "three_arm_role_hierarchy",
+        "experimental": True,
+        "model": args.model,
+        "model_digest": digest,
+        "manifest_sha256": args.manifest_sha256,
+        "role_hierarchy_sha256": args.role_hierarchy_sha256,
+        "role_hierarchy": hierarchy,
+        "max_tokens_per_arm": MAX_TOKENS,
+        "training": training,
+        "holdouts": holdouts,
+        "corpus_diagnostics": diagnostics,
+        "triplets": receipts,
+    }
+    if args.current_source_proof_sha256:
+        evidence["current_source_proof_sha256"] = args.current_source_proof_sha256
+    _write(output / "evidence.json", evidence)
+
+
 def _write(path, value):
     if not isinstance(value, str):
         value = json.dumps(value, ensure_ascii=False, indent=2) + "\n"
@@ -575,6 +977,10 @@ def _trial(args, output):
     _require_private_session()
     if not args.attest:
         raise Hold("Operator must attest to authenticated provenance and author consent")
+    if (args.role_hierarchy is None) != (args.role_hierarchy_sha256 is None):
+        raise Hold("Role hierarchy requires both --role-hierarchy and --role-hierarchy-sha256")
+    if args.role_hierarchy is None and args.style_budget_words is not None:
+        raise Hold("--style-budget-words is only supported with --role-hierarchy")
     candidate = _private_path(args.candidate)
     manifest = _private_path(args.manifest)
     if output == candidate or candidate in output.parents or output in candidate.parents:
@@ -586,6 +992,11 @@ def _trial(args, output):
         proof_path=args.current_source_proof,
         expected_proof_digest=args.current_source_proof_sha256,
     )
+    hierarchy = profile_to_parent = None
+    if args.role_hierarchy is not None:
+        hierarchy, profile_to_parent = _load_role_hierarchy(
+            args.role_hierarchy, args.role_hierarchy_sha256, memberships,
+        )
     training, holdouts, diagnostics = _split(memberships, documents)
     brief = _private_path(args.brief).read_text(encoding="utf-8").strip()
     if not 1 <= len(brief) <= 6000:
@@ -604,6 +1015,12 @@ def _trial(args, output):
         "Do not pad or introduce unsupported real-world details."
     )
     topic = brief + (facts.prompt_context() if facts else "")
+    if hierarchy is not None:
+        _run_three_arm_trial(
+            args, output, documents, training, holdouts, diagnostics,
+            hierarchy, profile_to_parent, system, topic, facts, digest,
+        )
+        return
     randomizer = SystemRandom()
     profiles = list(training)
     randomizer.shuffle(profiles)
@@ -690,6 +1107,22 @@ def main(argv):
         "--current-source-proof-sha256",
         help="Independently authenticated SHA-256 of the local current-source proof index JSON "
              "(required for v2 manifests)",
+    )
+    parser.add_argument(
+        "--role-hierarchy",
+        type=Path,
+        help="Optional local private JSON mapping parent roles to member roles "
+             "(opt-in experimental three-arm neutral/independent/hierarchy evaluation)",
+    )
+    parser.add_argument(
+        "--role-hierarchy-sha256",
+        help="Independently authenticated SHA-256 of the local --role-hierarchy JSON file",
+    )
+    parser.add_argument(
+        "--style-budget-words",
+        type=int,
+        help="Optional exact style-evidence word budget shared by independent and hierarchy arms "
+             "(requires --role-hierarchy; defaults to the maximum equal achievable budget)",
     )
     parser.add_argument("--model", required=True)
     parser.add_argument("--attest", action="store_true",
