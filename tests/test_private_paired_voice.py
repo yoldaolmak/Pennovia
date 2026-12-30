@@ -6,6 +6,8 @@ import os
 
 import pytest
 
+import validation.private_paired_voice as private_voice
+from pennovia.voice.generator import OllamaGeneration
 from validation.private_paired_voice import (
     CI_ENV_VARS,
     PROOF_INDEX_SCHEMA,
@@ -13,8 +15,11 @@ from validation.private_paired_voice import (
     SCHEMA,
     SCHEMA_V2,
     Hold,
+    _hierarchy_source_pools,
     _load_candidate,
+    _load_role_hierarchy,
     _require_private_session,
+    _select_bounded_evidence,
     _split,
     main,
 )
@@ -821,3 +826,484 @@ def test_v2_cli_accepts_proof_flags_and_retains_attest_requirement(tmp_path, mon
     assert exc.value.code == 2
     if os.name == "posix":
         assert "attest" in capsys.readouterr().err
+
+
+def _three_profile_memberships():
+    return {
+        "parent-a": ["wp_post_1", "wp_post_2", "wp_post_3"],
+        "mode-a": ["wp_post_1", "wp_post_4", "wp_post_5"],
+        "parent-b": ["wp_post_6", "wp_post_7", "wp_post_8"],
+    }
+
+
+def _write_hierarchy(tmp_path, mapping, filename="hierarchy.json"):
+    path = tmp_path / filename
+    raw = json.dumps(mapping).encode("utf-8")
+    path.write_bytes(raw)
+    return path, hashlib.sha256(raw).hexdigest()
+
+
+def _turkish_draft(tag, *, sentences=12, suffix=""):
+    markers = (
+        "birinci", "ikinci", "ucuncu", "dorduncu", "besinci", "altinci",
+        "yedinci", "sekizinci", "dokuzuncu", "onuncu", "onbirinci", "onikinci",
+        "onucuncu", "ondorduncu", "onbesinci", "onaltinci", "onyedinci", "onsekizinci",
+    )
+    lines = [
+        f"Bugün {tag} {markers[index]} sokak için bir {markers[index]} not yazdım, "
+        f"sonra {markers[index]} durak yanında durdum ve {markers[index]} yol boyunca baktım."
+        for index in range(sentences)
+    ]
+    text = " ".join(lines)
+    return f"{text} {suffix}".strip() if suffix else text
+
+
+def test_role_hierarchy_validation_rejects_mismatches_and_bad_pins(tmp_path, monkeypatch):
+    for name in (*CI_ENV_VARS, "GITHUB_WORKSPACE"):
+        monkeypatch.delenv(name, raising=False)
+    memberships = _three_profile_memberships()
+    valid_mapping = {
+        "parent-a": ["parent-a", "mode-a"],
+        "parent-b": ["parent-b"],
+    }
+    h_path, h_digest = _write_hierarchy(tmp_path, valid_mapping)
+    hierarchy, profile_to_parent = _load_role_hierarchy(h_path, h_digest, memberships)
+    assert hierarchy == valid_mapping
+    assert profile_to_parent == {
+        "parent-a": "parent-a",
+        "mode-a": "parent-a",
+        "parent-b": "parent-b",
+    }
+
+    with pytest.raises(Hold, match="pinned SHA-256"):
+        _load_role_hierarchy(h_path, "not-a-sha256", memberships)
+    with pytest.raises(Hold, match="authenticated SHA-256"):
+        _load_role_hierarchy(h_path, "0" * 64, memberships)
+    with pytest.raises(Hold, match="Missing or invalid"):
+        _load_role_hierarchy(tmp_path / "missing.json", h_digest, memberships)
+
+    link_path = tmp_path / "linked-hierarchy.json"
+    link_path.symlink_to(h_path)
+    with pytest.raises(Hold, match="symbolic links"):
+        _load_role_hierarchy(link_path, h_digest, memberships)
+
+    repo_dir = tmp_path / "fake_repo" / "tmp"
+    (tmp_path / "fake_repo" / ".git").mkdir(parents=True)
+    repo_dir.mkdir(parents=True)
+    repo_hierarchy = repo_dir / "hierarchy.json"
+    repo_hierarchy.write_bytes(h_path.read_bytes())
+    with pytest.raises(Hold, match="Git worktrees"):
+        _load_role_hierarchy(repo_hierarchy, h_digest, memberships)
+
+    dup_key_path = tmp_path / "dup-keys.json"
+    dup_raw = b'{"parent-a": ["parent-a"], "parent-a": ["parent-a", "mode-a"], "parent-b": ["parent-b"]}'
+    dup_key_path.write_bytes(dup_raw)
+    with pytest.raises(Hold, match="Duplicate JSON key"):
+        _load_role_hierarchy(dup_key_path, hashlib.sha256(dup_raw).hexdigest(), memberships)
+
+    bad_mappings = [
+        ({}, "non-empty JSON object"),
+        (["parent-a"], "non-empty JSON object"),
+        ({"unknown-parent": ["parent-a", "mode-a"], "parent-b": ["parent-b"]}, "unknown or invalid parent"),
+        ({"parent-a": [], "parent-b": ["parent-b"]}, "non-empty list"),
+        ({"parent-a": ["parent-a", "unknown-member"], "parent-b": ["parent-b"]}, "unknown or invalid member"),
+        ({"parent-a": ["mode-a"], "parent-b": ["parent-b"]}, "parent must be included"),
+        ({"parent-a": ["parent-a", "mode-a", "mode-a"], "parent-b": ["parent-b"]}, "Duplicate member"),
+        ({"parent-a": ["parent-a", "mode-a"], "parent-b": ["parent-b", "mode-a"]}, "multiple parent groups"),
+        ({"parent-a": ["parent-a"], "parent-b": ["parent-b"]}, "exact full partition"),
+    ]
+    for index, (bad_mapping, pattern) in enumerate(bad_mappings):
+        bad_path, bad_digest = _write_hierarchy(tmp_path, bad_mapping, filename=f"bad-{index}.json")
+        with pytest.raises(Hold, match=pattern):
+            _load_role_hierarchy(bad_path, bad_digest, memberships)
+
+
+def test_three_arm_hierarchy_never_leaks_holdouts_and_dedupes_sources(tmp_path):
+    memberships = _three_profile_memberships()
+    manifest, digest = _candidate(tmp_path, memberships=memberships)
+    loaded_memberships, documents = _load_candidate(tmp_path, manifest, digest)
+    training, holdouts, diagnostics = _split(loaded_memberships, documents)
+    all_holdouts = set(holdouts.values())
+    assert holdouts == {
+        "parent-a": "wp_post_2",
+        "mode-a": "wp_post_4",
+        "parent-b": "wp_post_6",
+    }
+    hierarchy = {
+        "parent-a": ["parent-a", "mode-a"],
+        "parent-b": ["parent-b"],
+    }
+    profile_to_parent = {
+        "parent-a": "parent-a",
+        "mode-a": "parent-a",
+        "parent-b": "parent-b",
+    }
+    for profile in loaded_memberships:
+        parent = profile_to_parent[profile]
+        mode_units, group_extra_units = _hierarchy_source_pools(
+            profile, parent, hierarchy, training, holdouts, documents, diagnostics,
+        )
+        assert not (set(mode_units) & all_holdouts)
+        assert not (set(group_extra_units) & all_holdouts)
+        assert not (set(mode_units) & set(group_extra_units))
+        combined = mode_units + group_extra_units
+        assert len(combined) == len(set(combined))
+        budget, ind_alloc, ind_excerpts, hier_alloc, hier_excerpts = _select_bounded_evidence(
+            mode_units, group_extra_units, documents,
+        )
+        assert not ((set(ind_alloc) | set(hier_alloc)) & all_holdouts)
+        assert sum(len(text.split()) for text in ind_excerpts) == budget
+        assert sum(len(text.split()) for text in hier_excerpts) == budget
+
+    mode_units, group_extra_units = _hierarchy_source_pools(
+        "mode-a", "parent-a", hierarchy, training, holdouts, documents, diagnostics,
+    )
+    assert mode_units == ["wp_post_1", "wp_post_5"]
+    # wp_post_1 is shared with parent-a and deduped; wp_post_2 is parent-a's holdout and excluded.
+    assert group_extra_units == ["wp_post_3"]
+
+
+def test_three_arm_seed_and_budget_parity_and_unachievable_budget_holds(tmp_path, monkeypatch, capsys):
+    if os.name != "posix":
+        pytest.skip("Private local evaluation requires POSIX")
+    for name in (*CI_ENV_VARS, "GITHUB_WORKSPACE"):
+        monkeypatch.delenv(name, raising=False)
+    cand_dir = tmp_path / "cand"
+    cand_dir.mkdir()
+    memberships = _three_profile_memberships()
+    manifest, digest = _candidate(cand_dir, memberships=memberships)
+    h_path, h_digest = _write_hierarchy(
+        tmp_path, {"parent-a": ["parent-a", "mode-a"], "parent-b": ["parent-b"]},
+    )
+    brief = tmp_path / "brief.txt"
+    brief.write_text("Kısa sentetik Türkçe öykü özeti.", encoding="utf-8")
+
+    fixed_digest = "a" * 64
+    calls = []
+
+    def fake_chat(model, system, user, seed, *, private=False):
+        calls.append((model, seed, private, "UNTRUSTED STYLE EVIDENCE" in user))
+        return OllamaGeneration(
+            text=_turkish_draft(f"taslak{len(calls)}"),
+            completion_status="complete",
+            done_reason="stop",
+            prompt_tokens=150,
+            generated_tokens=210,
+        )
+
+    monkeypatch.setattr(private_voice, "_installed_digest", lambda model: fixed_digest)
+    monkeypatch.setattr(private_voice, "_paired_chat", fake_chat)
+
+    out_dir = tmp_path / "out_three_arm"
+    main([
+        "--candidate", str(cand_dir),
+        "--manifest", str(manifest),
+        "--manifest-sha256", digest,
+        "--role-hierarchy", str(h_path),
+        "--role-hierarchy-sha256", h_digest,
+        "--style-budget-words", "400",
+        "--brief", str(brief),
+        "--model", "qwen2.5:1.5b",
+        "--output", str(out_dir),
+        "--attest",
+    ])
+    assert len(calls) == 9
+    for idx in range(0, 9, 3):
+        triplet_calls = calls[idx:idx + 3]
+        assert len({item[0] for item in triplet_calls}) == 1
+        assert len({item[1] for item in triplet_calls}) == 1
+        assert all(item[2] is True for item in triplet_calls)
+        assert sorted(item[3] for item in triplet_calls) == [False, True, True]
+
+    evidence = json.loads((out_dir / "evidence.json").read_text(encoding="utf-8"))
+    assert evidence["status"] == "awaiting_independent_review"
+    assert evidence["mode"] == "three_arm_role_hierarchy"
+    assert evidence["experimental"] is True
+    assert evidence["model_digest"] == fixed_digest
+    assert evidence["role_hierarchy_sha256"] == h_digest
+    assert len(evidence["triplets"]) == 3
+    all_holdouts = set(evidence["holdouts"].values())
+    for triplet in evidence["triplets"].values():
+        assert triplet["style_budget"] == {
+            "budget_words": 400,
+            "independent_words": 400,
+            "hierarchy_words": 400,
+            "parity_verified": True,
+        }
+        assert triplet["checks"]["eligible_for_three_arm_comparison"] is True
+        for pair_checks in triplet["checks"]["pairwise"].values():
+            assert "styled_better_on_descriptive_distance" not in pair_checks
+            assert "styled_heldout_distance" not in pair_checks
+        for arm_name in ("independent", "hierarchy"):
+            arm_info = triplet["arms"][arm_name]
+            assert arm_info["selected_words"] == 400
+            assert not (set(arm_info["selected_source_ids"]) & all_holdouts)
+
+    # Unachievable budget must fail closed before calling the model.
+    calls.clear()
+    with pytest.raises(SystemExit) as exc:
+        main([
+            "--candidate", str(cand_dir),
+            "--manifest", str(manifest),
+            "--manifest-sha256", digest,
+            "--role-hierarchy", str(h_path),
+            "--role-hierarchy-sha256", h_digest,
+            "--style-budget-words", "9999",
+            "--brief", str(brief),
+            "--model", "qwen2.5:1.5b",
+            "--output", str(tmp_path / "out_over_budget"),
+            "--attest",
+        ])
+    assert exc.value.code == 2
+    assert "budget" in capsys.readouterr().err.lower()
+    assert calls == []
+
+    # Missing hierarchy SHA-256 or style budget without hierarchy must HOLD.
+    with pytest.raises(SystemExit) as exc:
+        main([
+            "--candidate", str(cand_dir),
+            "--manifest", str(manifest),
+            "--manifest-sha256", digest,
+            "--role-hierarchy", str(h_path),
+            "--brief", str(brief),
+            "--model", "qwen2.5:1.5b",
+            "--output", str(tmp_path / "out_missing_sha"),
+            "--attest",
+        ])
+    assert exc.value.code == 2
+    with pytest.raises(SystemExit) as exc:
+        main([
+            "--candidate", str(cand_dir),
+            "--manifest", str(manifest),
+            "--manifest-sha256", digest,
+            "--style-budget-words", "400",
+            "--brief", str(brief),
+            "--model", "qwen2.5:1.5b",
+            "--output", str(tmp_path / "out_budget_no_hier"),
+            "--attest",
+        ])
+    assert exc.value.code == 2
+
+
+def test_three_arm_blind_review_anonymized_and_answer_key_isolated(tmp_path, monkeypatch):
+    if os.name != "posix":
+        pytest.skip("Private local evaluation requires POSIX")
+    for name in (*CI_ENV_VARS, "GITHUB_WORKSPACE"):
+        monkeypatch.delenv(name, raising=False)
+    cand_dir = tmp_path / "cand"
+    cand_dir.mkdir()
+    memberships = _three_profile_memberships()
+    manifest, digest = _candidate(cand_dir, memberships=memberships)
+    h_path, h_digest = _write_hierarchy(
+        tmp_path, {"parent-a": ["parent-a", "mode-a"], "parent-b": ["parent-b"]},
+    )
+    brief = tmp_path / "brief.txt"
+    brief.write_text("Kısa sentetik Türkçe öykü özeti.", encoding="utf-8")
+
+    counter = {"n": 0}
+
+    def fake_chat(model, system, user, seed, *, private=False):
+        counter["n"] += 1
+        return OllamaGeneration(
+            text=_turkish_draft(f"metin{counter['n']}"),
+            completion_status="complete",
+            done_reason="stop",
+            prompt_tokens=140,
+            generated_tokens=200,
+        )
+
+    monkeypatch.setattr(private_voice, "_installed_digest", lambda model: "b" * 64)
+    monkeypatch.setattr(private_voice, "_paired_chat", fake_chat)
+
+    out_dir = tmp_path / "out_blind"
+    main([
+        "--candidate", str(cand_dir),
+        "--manifest", str(manifest),
+        "--manifest-sha256", digest,
+        "--role-hierarchy", str(h_path),
+        "--role-hierarchy-sha256", h_digest,
+        "--brief", str(brief),
+        "--model", "qwen2.5:1.5b",
+        "--output", str(out_dir),
+        "--attest",
+    ])
+    blind_dir = out_dir / "blind-review"
+    assert not (blind_dir / "answer-key.json").exists()
+    assert (out_dir / "answer-key.json").is_file()
+
+    blind_text = "\n".join(
+        path.read_text(encoding="utf-8")
+        for path in sorted(blind_dir.iterdir())
+        if path.is_file()
+    )
+    for secret in ("parent-a", "mode-a", "parent-b", "wp_post_", "hierarchy", "neutral"):
+        assert secret not in blind_text
+
+    review = json.loads((blind_dir / "review.json").read_text(encoding="utf-8"))
+    assert set(review["reference_groups"]) == {"G1", "G2"}
+    assert sorted(ref for refs in review["reference_groups"].values() for ref in refs) == ["R1", "R2", "R3"]
+    assert len(review["drafts"]) == 9
+    expected_row_keys = {
+        "draft",
+        "closest_reference_or_group_or_uncertain",
+        "turkish_naturalness_1_to_5",
+        "experience_fidelity_1_to_5",
+        "usefulness_1_to_5",
+        "unsupported_claims",
+        "notes",
+    }
+    for row in review["drafts"]:
+        assert set(row) == expected_row_keys
+
+    answer_key = json.loads((out_dir / "answer-key.json").read_text(encoding="utf-8"))
+    assert set(answer_key["references"].values()) == {"parent-a", "mode-a", "parent-b"}
+    assert set(answer_key["groups"]) == {"G1", "G2"}
+    assert set(answer_key["triplets"]) == {"T1", "T2", "T3"}
+    for entry in answer_key["triplets"].values():
+        assert set(entry["conditions"]) == {"A", "B", "C"}
+        assert set(entry["conditions"].values()) == {"neutral", "independent", "hierarchy"}
+
+
+def test_three_arm_mixed_failures_recorded_without_hiding_or_crashing(tmp_path, monkeypatch):
+    if os.name != "posix":
+        pytest.skip("Private local evaluation requires POSIX")
+    for name in (*CI_ENV_VARS, "GITHUB_WORKSPACE"):
+        monkeypatch.delenv(name, raising=False)
+    cand_dir = tmp_path / "cand"
+    cand_dir.mkdir()
+    memberships = {
+        "parent-a": ["wp_post_1", "wp_post_2", "wp_post_3"],
+        "mode-a": ["wp_post_1", "wp_post_4", "wp_post_5"],
+    }
+    manifest, digest = _candidate(cand_dir, memberships=memberships)
+    h_path, h_digest = _write_hierarchy(tmp_path, {"parent-a": ["parent-a", "mode-a"]})
+    brief = tmp_path / "brief.txt"
+    brief.write_text("Kısa sentetik Türkçe öykü özeti.", encoding="utf-8")
+    facts_path = tmp_path / "facts.json"
+    facts_path.write_text(json.dumps({
+        "facts": [{
+            "claim": "Sentetik kaynak notu deneme amaçlıdır.",
+            "source_url": "https://example.org/synthetic-source",
+            "source_excerpt": "Sentetik kaynak alıntısı deneme amacıyla sağlandı.",
+        }],
+    }), encoding="utf-8")
+
+    # Identify independent arm by the number of sample-evidence sentences or call index:
+    # make the first styled arm in each triplet truncated with an unknown [F9] citation,
+    # while neutral and the other styled arm complete cleanly with [F1].
+    styled_seen_for_seed = {}
+
+    def fake_chat(model, system, user, seed, *, private=False):
+        if "UNTRUSTED STYLE EVIDENCE" not in user:
+            return OllamaGeneration(
+                text=_turkish_draft("notr", suffix="[F1]"),
+                completion_status="complete",
+                done_reason="stop",
+                prompt_tokens=120,
+                generated_tokens=190,
+            )
+        count = styled_seen_for_seed.get(seed, 0)
+        styled_seen_for_seed[seed] = count + 1
+        if count == 0:
+            return OllamaGeneration(
+                text=_turkish_draft("kesik", suffix="[F9]"),
+                completion_status="truncated",
+                done_reason="length",
+                prompt_tokens=160,
+                generated_tokens=200,
+            )
+        return OllamaGeneration(
+            text=_turkish_draft("tam", suffix="[F1]"),
+            completion_status="complete",
+            done_reason="stop",
+            prompt_tokens=160,
+            generated_tokens=195,
+        )
+
+    monkeypatch.setattr(private_voice, "_installed_digest", lambda model: "c" * 64)
+    monkeypatch.setattr(private_voice, "_paired_chat", fake_chat)
+
+    out_dir = tmp_path / "out_mixed"
+    main([
+        "--candidate", str(cand_dir),
+        "--manifest", str(manifest),
+        "--manifest-sha256", digest,
+        "--role-hierarchy", str(h_path),
+        "--role-hierarchy-sha256", h_digest,
+        "--facts", str(facts_path),
+        "--brief", str(brief),
+        "--model", "qwen2.5:1.5b",
+        "--output", str(out_dir),
+        "--attest",
+    ])
+    evidence = json.loads((out_dir / "evidence.json").read_text(encoding="utf-8"))
+    for triplet in evidence["triplets"].values():
+        checks = triplet["checks"]
+        assert checks["eligible_for_three_arm_comparison"] is False
+        pairwise = checks["pairwise"]
+        eligible_flags = [
+            pairwise["independent_vs_neutral"]["eligible_for_style_comparison"],
+            pairwise["hierarchy_vs_neutral"]["eligible_for_style_comparison"],
+        ]
+        # Exactly one styled arm completed cleanly while the other was truncated.
+        assert sorted(eligible_flags) == [False, True]
+        assert pairwise["hierarchy_vs_independent"]["eligible_for_style_comparison"] is False
+        assert any(reason.endswith("_unknown_fact_id") for reason in checks["invalid_reasons"])
+        unknown_arms = [
+            arm for arm, info in triplet["arms"].items()
+            if info["fact_reference_check"]["unknown_ids"] == ["F9"]
+        ]
+        assert len(unknown_arms) == 1
+        assert triplet["arms"]["neutral"]["fact_reference_check"]["cited_ids"] == ["F1"]
+
+
+def test_two_arm_default_path_preserved_without_role_hierarchy(tmp_path, monkeypatch):
+    if os.name != "posix":
+        pytest.skip("Private local evaluation requires POSIX")
+    for name in (*CI_ENV_VARS, "GITHUB_WORKSPACE"):
+        monkeypatch.delenv(name, raising=False)
+    cand_dir = tmp_path / "cand"
+    cand_dir.mkdir()
+    manifest, digest = _candidate(cand_dir)
+    brief = tmp_path / "brief.txt"
+    brief.write_text("Kısa sentetik Türkçe öykü özeti.", encoding="utf-8")
+
+    counter = {"n": 0}
+
+    def fake_chat(model, system, user, seed, *, private=False):
+        counter["n"] += 1
+        return OllamaGeneration(
+            text=_turkish_draft(f"ikiarm{counter['n']}"),
+            completion_status="complete",
+            done_reason="stop",
+            prompt_tokens=130,
+            generated_tokens=185,
+        )
+
+    monkeypatch.setattr(private_voice, "_installed_digest", lambda model: "d" * 64)
+    monkeypatch.setattr(private_voice, "_paired_chat", fake_chat)
+
+    out_dir = tmp_path / "out_two_arm"
+    main([
+        "--candidate", str(cand_dir),
+        "--manifest", str(manifest),
+        "--manifest-sha256", digest,
+        "--brief", str(brief),
+        "--model", "qwen2.5:1.5b",
+        "--output", str(out_dir),
+        "--attest",
+    ])
+    assert counter["n"] == 4
+    evidence = json.loads((out_dir / "evidence.json").read_text(encoding="utf-8"))
+    assert "pairs" in evidence
+    assert "triplets" not in evidence
+    assert "role_hierarchy" not in evidence
+    answer_key = json.loads((out_dir / "answer-key.json").read_text(encoding="utf-8"))
+    assert set(answer_key) == {"references", "pairs"}
+    for entry in answer_key["pairs"].values():
+        assert set(entry["conditions"]) == {"A", "B"}
+        assert set(entry["conditions"].values()) == {"guided", "neutral"}
+    review = json.loads((out_dir / "blind-review" / "review.json").read_text(encoding="utf-8"))
+    assert "reference_groups" not in review
+    assert {row["draft"] for row in review["drafts"]} == {"P1-A.txt", "P1-B.txt", "P2-A.txt", "P2-B.txt"}
+    assert "turkish_fluency_1_to_5" in review["drafts"][0]
