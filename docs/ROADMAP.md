@@ -26,6 +26,33 @@ effect, credentials, new service, release, or license grant follows.
   scope. Retain failures, unknowns, and meaningful comparators. Do not infer
   commercial adoption or live release from tests.
 
+#### Private candidate evaluation
+
+Run this only on an authorized local POSIX machine with Pennovia installed and the exact Ollama tag already available on loopback. Keep the Graphova candidate directory, its manifest, the brief, any fact packet and the new output directory outside Git worktrees. Obtain the manifest SHA-256 from an independently authenticated handoff. Confirm each author's consent for internal refinement and local review, source lineage, and the declared redistribution restriction before using `--attest`. The command checks the pinned manifest and source bytes. The operator establishes authorization.
+
+```bash
+python -m validation.paired_voice private-local \
+  --candidate /private/path/candidate \
+  --manifest /private/path/candidate-manifest.json \
+  --manifest-sha256 "$AUTHENTICATED_MANIFEST_SHA256" \
+  --brief /private/path/turkish-brief.txt \
+  --model 'qwen2.5:1.5b' \
+  --output /private/path/new-review-run \
+  --attest
+```
+
+Use a fresh output directory. Add `--facts /private/path/fact-packet.json` when the brief relies on supplied fact leads. The same brief, fact leads, genre, model and decoding settings apply to both arms. At least two profiles are needed for classification, with two distinct training documents and one exclusive holdout each after duplicate screening. Each source needs at least 300 whitespace-delimited words and sufficient distinct spans. Admission or local model failure yields `HOLD`. Review completion receipts and eligibility checks before interpreting any ratings.
+
+Give authorized local reviewers access only to `blind-review/`. Keep `answer-key.json` and `evidence.json` with the evaluation coordinator, who can compare each reference choice against the target to tally identity confusions by condition, retaining uncertain answers. Review naturalness, Turkish fluency, experience fidelity and unsupported claims separately. The reviewer materials contain private source text and drafts. Keep them on the authorized machine. The public workflow still uses public sources and public artifacts.
+
+Offline regression command with synthetic inputs only:
+
+```bash
+python -m pytest -q tests/test_private_paired_voice.py tests/test_paired_voice.py tests/test_prompt_fidelity.py tests/test_fact_packet.py tests/test_first_person_consistency.py
+```
+
+The edit protocol allows static review only. Tests, authenticated private execution and independent review remain unverified. This trial design provides no quality or authorship finding by itself.
+
 ### Voice Audit and Revision
 
 - Scope and evidence: Explain profile fit, readability and meaningful correction without forced uniformity.
