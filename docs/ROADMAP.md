@@ -28,7 +28,17 @@ effect, credentials, new service, release, or license grant follows.
 
 #### Private candidate evaluation
 
-Run this only on an authorized local POSIX machine with Pennovia installed and the exact Ollama tag already available on loopback. Keep the Graphova candidate directory, its manifest, the brief, any fact packet and the new output directory outside Git worktrees. Obtain the manifest SHA-256 from an independently authenticated handoff. Confirm each author's consent for internal refinement and local review, source lineage, and the declared redistribution restriction before using `--attest`. The command checks the pinned manifest and source bytes. The operator establishes authorization.
+Run this only on an authorized local POSIX machine with Pennovia installed and the exact Ollama tag already available on loopback. Keep the Graphova candidate directory, its manifest, the brief, any fact packet and the new output directory as real (non-symlink) paths outside Git worktrees and CI workspaces. Obtain the manifest SHA-256 from an independently authenticated handoff. Confirm each author's consent for internal refinement and local review, source lineage, and the declared redistribution restriction before using `--attest`. The command checks the pinned manifest, Graphova materializer source records (`source_unit`, matching positive `post_id`, `source_version`, `receipt`, positive verified `provenance_status`, `rights_status` set to `INTERNAL_REFINEMENT_ONLY_NO_REDISTRIBUTION`, `text_sha256`, and `word_count >= 300`), and source bytes without fabricating missing evidence. The operator establishes authorization.
+
+**Secure handoff from Graphova's repo `tmp/`:** Graphova's materializer may write candidate files under Graphova's repository `tmp/` directory, which is inside a Git worktree and is rejected by Pennovia's private path boundary. Do not relax the boundary or symlink into the repository. Instead, copy the materialized candidate directory and manifest byte-for-byte into a dedicated private local non-Git directory with owner-only permissions and verify the exact manifest SHA-256 before running `private-local`:
+
+```bash
+install -d -m 700 /private/path/candidate
+cp -R /path/to/graphova/tmp/candidate/. /private/path/candidate/
+cp /path/to/graphova/tmp/candidate-manifest.json /private/path/candidate-manifest.json
+chmod 600 /private/path/candidate-manifest.json
+sha256sum /private/path/candidate-manifest.json  # must match the materialized digest exactly
+```
 
 ```bash
 python -m validation.paired_voice private-local \

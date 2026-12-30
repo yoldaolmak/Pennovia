@@ -27,10 +27,77 @@ RIGHTS = "INTERNAL_REFINEMENT_ONLY_NO_REDISTRIBUTION"
 SHA256 = re.compile(r"[0-9a-f]{64}")
 UNIT = re.compile(r"wp_post_[1-9][0-9]*")
 PROFILE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
+CI_ENV_VARS = (
+    "CI",
+    "GITHUB_ACTIONS",
+    "GITHUB_RUN_ID",
+    "GITHUB_WORKFLOW",
+    "GITLAB_CI",
+    "BUILDKITE",
+    "CIRCLECI",
+    "JENKINS_URL",
+    "TRAVIS",
+    "TF_BUILD",
+)
+UNVERIFIED_MARKERS = frozenset({
+    "",
+    "unknown",
+    "unverified",
+    "unauthenticated",
+    "unconfirmed",
+    "unresolved",
+    "none",
+    "null",
+    "missing",
+    "pending",
+    "tbd",
+    "placeholder",
+    "n/a",
+    "failed",
+    "rejected",
+    "hold",
+    "invalid",
+    "untrusted",
+    "draft",
+    "external",
+    "disputed",
+})
+POSITIVE_PROVENANCE_TOKENS = frozenset({
+    "verified",
+    "authenticated",
+    "confirmed",
+    "attested",
+})
+NEGATIVE_PROVENANCE_TOKENS = frozenset({
+    "unverified",
+    "unauthenticated",
+    "unconfirmed",
+    "unresolved",
+    "unknown",
+    "pending",
+    "missing",
+    "failed",
+    "rejected",
+    "hold",
+    "invalid",
+    "untrusted",
+    "not",
+    "no",
+    "none",
+    "null",
+    "placeholder",
+    "external",
+    "disputed",
+})
 
 
 class Hold(ValueError):
     """The candidate cannot be admitted or evaluated as requested."""
+
+
+def _require_private_session():
+    if os.name != "posix" or any(os.environ.get(name) for name in CI_ENV_VARS):
+        raise Hold("Private evaluation requires a local POSIX session outside CI")
 
 
 def _unique_keys(pairs):
@@ -46,21 +113,83 @@ def _json(raw):
     return json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_keys)
 
 
+def _in_git_worktree(path):
+    return any((parent / ".git").exists() for parent in (path, *path.parents))
+
+
 def _private_path(path):
-    resolved = path.resolve()
-    if any((parent / ".git").exists() for parent in (resolved, *resolved.parents)):
+    candidate = Path(path)
+    if candidate.is_symlink():
+        raise Hold("Private inputs and outputs must not be symbolic links")
+    absolute = Path(os.path.abspath(candidate))
+    resolved = candidate.resolve()
+    if _in_git_worktree(absolute) or _in_git_worktree(resolved):
         raise Hold("Private inputs and outputs must be outside Git worktrees")
+    workspace = os.environ.get("GITHUB_WORKSPACE")
+    if workspace:
+        ws_root = Path(workspace).resolve()
+        if resolved == ws_root or ws_root in resolved.parents:
+            raise Hold("Private inputs and outputs must be outside CI workspaces")
     return resolved
 
 
+def _valid_source_version(value):
+    if type(value) is int:
+        return value > 0
+    if isinstance(value, str):
+        cleaned = value.strip()
+        return bool(cleaned) and cleaned.casefold() not in UNVERIFIED_MARKERS
+    return False
+
+
+def _valid_receipt(value):
+    if isinstance(value, str):
+        cleaned = value.strip()
+        return bool(cleaned) and cleaned.casefold() not in UNVERIFIED_MARKERS
+    if isinstance(value, dict) and value:
+        for item in value.values():
+            if item is None or item is False:
+                return False
+            if isinstance(item, str):
+                cleaned = item.strip()
+                if not cleaned or cleaned.casefold() in UNVERIFIED_MARKERS:
+                    return False
+        return True
+    return False
+
+
+def _valid_provenance_status(value):
+    if not isinstance(value, str):
+        return False
+    tokens = set(re.findall(r"[a-z0-9]+", value.strip().casefold()))
+    return bool(tokens & POSITIVE_PROVENANCE_TOKENS) and not (tokens & NEGATIVE_PROVENANCE_TOKENS)
+
+
 def _load_candidate(root, manifest, expected_digest):
+    root = _private_path(root)
+    manifest = _private_path(manifest)
+    if not root.is_dir():
+        raise Hold("Missing or invalid private candidate directory")
+    if not manifest.is_file():
+        raise Hold("Missing or invalid private candidate manifest")
     raw = manifest.read_bytes()
-    if not SHA256.fullmatch(expected_digest) or hashlib.sha256(raw).hexdigest() != expected_digest:
+    if (not isinstance(expected_digest, str)
+            or not SHA256.fullmatch(expected_digest)
+            or hashlib.sha256(raw).hexdigest() != expected_digest):
         raise Hold("Candidate manifest does not match its authenticated SHA-256")
-    data = _json(raw)
+    try:
+        data = _json(raw)
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise Hold("Candidate manifest is not valid UTF-8 JSON") from exc
     if (not isinstance(data, dict) or data.get("schema") != SCHEMA
             or data.get("status") != "candidate_only_not_runtime"):
         raise Hold("Unsupported private candidate schema or status")
+    if (data.get("public") is True or data.get("redistributable") is True
+            or data.get("publishable") is True or data.get("runtime_eligible") is True):
+        raise Hold("Candidate manifest declares disallowed public or runtime scope")
+    for scope_key in ("rights_status", "consent_scope"):
+        if scope_key in data and data[scope_key] != RIGHTS:
+            raise Hold("Candidate manifest declares unsupported rights or consent scope")
     sources = data.get("sources")
     memberships = data.get("memberships")
     if not isinstance(sources, list) or not isinstance(memberships, dict) or len(memberships) < 2:
@@ -69,32 +198,48 @@ def _load_candidate(root, manifest, expected_digest):
     for item in sources:
         if not isinstance(item, dict):
             raise Hold("Invalid candidate source record")
-        unit, digest, count = (item.get(key) for key in ("source_unit", "text_sha256", "word_count"))
+        unit = item.get("source_unit")
+        post_id = item.get("post_id")
+        source_version = item.get("source_version")
+        receipt = item.get("receipt")
+        provenance_status = item.get("provenance_status")
+        rights_status = item.get("rights_status")
+        digest = item.get("text_sha256")
+        count = item.get("word_count")
         if (not isinstance(unit, str) or not UNIT.fullmatch(unit) or unit in records
-                or item.get("rights_status") != RIGHTS
+                or type(post_id) is not int or post_id <= 0 or unit != f"wp_post_{post_id}"
+                or not _valid_source_version(source_version)
+                or not _valid_receipt(receipt)
+                or not _valid_provenance_status(provenance_status)
+                or rights_status != RIGHTS
+                or ("consent_scope" in item and item["consent_scope"] != RIGHTS)
                 or not isinstance(digest, str) or not SHA256.fullmatch(digest)
                 or type(count) is not int or count < 300):
-            raise Hold("Invalid source lineage, rights or minimum word count")
+            raise Hold("Invalid source lineage, provenance, rights or minimum word count")
         records[unit] = (digest, count)
     documents = {}
     for profile, units in memberships.items():
-        if (not PROFILE.fullmatch(profile) or not isinstance(units, list)
+        if (not isinstance(profile, str) or not PROFILE.fullmatch(profile)
+                or not isinstance(units, list)
                 or len(units) < 3
                 or any(not isinstance(unit, str) or unit not in records for unit in units)
                 or len(set(units)) != len(units)):
             raise Hold("Invalid membership or fewer than three distinct sources for a profile")
         directory = root / profile
-        if directory.is_symlink() or not directory.is_dir():
+        if directory.is_symlink() or not directory.is_dir() or directory.resolve().parent != root:
             raise Hold("Missing or linked profile directory")
         for unit in units:
             path = directory / f"{unit}.txt"
-            if path.is_symlink() or not path.is_file():
+            if path.is_symlink() or not path.is_file() or path.resolve().parent != directory.resolve():
                 raise Hold("Missing or linked source document")
             content = path.read_bytes()
             digest, count = records[unit]
             if hashlib.sha256(content).hexdigest() != digest:
                 raise Hold("Source document does not match its declared SHA-256")
-            text = content.decode("utf-8")
+            try:
+                text = content.decode("utf-8")
+            except UnicodeDecodeError as exc:
+                raise Hold("Source document is not valid UTF-8") from exc
             if len(text.split()) != count:
                 raise Hold("Source document does not match its declared word count")
             documents[unit] = text
@@ -121,9 +266,10 @@ def _split(memberships, documents):
         if not eligible:
             raise Hold("A profile lacks an exclusive, duplicate-screened holdout")
         holdouts[profile] = eligible[0]
+    all_holdouts = set(holdouts.values())
     training = {}
     for profile, members in memberships.items():
-        remaining = set(members) - holdouts.values()
+        remaining = set(members).difference(all_holdouts)
         # Keep one representative of overlapping training sources per profile.
         # Shared unit IDs can remain in training across different profiles.
         for match in diagnostics["duplicate_matches"]:
@@ -145,11 +291,14 @@ def _write(path, value):
 
 
 def _trial(args, output):
+    _require_private_session()
     if not args.attest:
         raise Hold("Operator must attest to authenticated provenance and author consent")
-    memberships, documents = _load_candidate(
-        _private_path(args.candidate), _private_path(args.manifest), args.manifest_sha256,
-    )
+    candidate = _private_path(args.candidate)
+    manifest = _private_path(args.manifest)
+    if output == candidate or candidate in output.parents or output in candidate.parents:
+        raise Hold("Private output directory must be separate from the candidate directory")
+    memberships, documents = _load_candidate(candidate, manifest, args.manifest_sha256)
     training, holdouts, diagnostics = _split(memberships, documents)
     brief = _private_path(args.brief).read_text(encoding="utf-8").strip()
     if not 1 <= len(brief) <= 6000:
@@ -247,8 +396,7 @@ def main(argv):
                              "consent and rights for internal generation and local review")
     args = parser.parse_args(argv)
     try:
-        if os.name != "posix" or os.environ.get("CI") or os.environ.get("GITHUB_ACTIONS"):
-            raise Hold("Private evaluation requires a local POSIX session outside CI")
+        _require_private_session()
         output = _private_path(args.output)
         output.mkdir(mode=0o700)
         _trial(args, output)
