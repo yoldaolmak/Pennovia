@@ -23,10 +23,39 @@ else:
     from paired_voice import MAX_TOKENS, Case, _installed_digest, _paired_chat, evaluate_pair
 
 SCHEMA = "graphova.private_voice_candidate_manifest.v1"
+SCHEMA_V2 = "graphova.private_voice_candidate_manifest.v2"
+SUPPORTED_SCHEMAS = frozenset({SCHEMA, SCHEMA_V2})
 RIGHTS = "INTERNAL_REFINEMENT_ONLY_NO_REDISTRIBUTION"
 SHA256 = re.compile(r"[0-9a-f]{64}")
 UNIT = re.compile(r"wp_post_[1-9][0-9]*")
 PROFILE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
+ALLOWED_HISTORICAL_UNKNOWN_STATUSES = frozenset({
+    "unknown",
+    "unverified",
+    "unconfirmed",
+    "historical_original_unknown",
+    "historical_original_unverified",
+    "historical_original_unconfirmed",
+})
+PROOF_REQUIRED_KEYS = frozenset({"proof_id", "proof_sha256", "source_origin"})
+PROOF_ALLOWED_KEYS = PROOF_REQUIRED_KEYS | frozenset({"captured_at"})
+PROVENANCE_REQUIRED_KEYS = frozenset({
+    "current_source_status",
+    "historical_original_status",
+    "proof_id",
+    "proof_sha256",
+    "receipt_id",
+})
+V2_RECEIPT_REQUIRED_KEYS = frozenset({
+    "receipt_id",
+    "proof_id",
+    "proof_sha256",
+    "source_unit",
+    "post_id",
+    "source_version",
+    "text_sha256",
+})
+V2_RECEIPT_ALLOWED_KEYS = V2_RECEIPT_REQUIRED_KEYS | frozenset({"captured_at"})
 CI_ENV_VARS = (
     "CI",
     "GITHUB_ACTIONS",
@@ -165,6 +194,80 @@ def _valid_provenance_status(value):
     return bool(tokens & POSITIVE_PROVENANCE_TOKENS) and not (tokens & NEGATIVE_PROVENANCE_TOKENS)
 
 
+def _valid_evidence_token(value):
+    if not isinstance(value, str):
+        return False
+    cleaned = value.strip()
+    if not cleaned or cleaned.casefold() in UNVERIFIED_MARKERS:
+        return False
+    tokens = set(re.findall(r"[a-z0-9]+", cleaned.casefold()))
+    return bool(tokens) and not (tokens & NEGATIVE_PROVENANCE_TOKENS)
+
+
+def _valid_historical_original_status(value):
+    if not isinstance(value, str):
+        return False
+    cleaned = value.strip().casefold()
+    if cleaned in ALLOWED_HISTORICAL_UNKNOWN_STATUSES:
+        return True
+    return _valid_provenance_status(value)
+
+
+def _validate_current_source_proof(proof):
+    if not isinstance(proof, dict):
+        raise Hold("Candidate v2 manifest requires a structured current_source_proof reference")
+    keys = set(proof)
+    if not PROOF_REQUIRED_KEYS.issubset(keys) or not keys.issubset(PROOF_ALLOWED_KEYS):
+        raise Hold("Invalid current_source_proof fields in v2 manifest")
+    proof_id = proof["proof_id"]
+    proof_sha256 = proof["proof_sha256"]
+    source_origin = proof["source_origin"]
+    if (not _valid_evidence_token(proof_id)
+            or not isinstance(proof_sha256, str) or not SHA256.fullmatch(proof_sha256)
+            or not _valid_evidence_token(source_origin)):
+        raise Hold("Invalid current_source_proof identity, origin or SHA-256")
+    if "captured_at" in proof and not _valid_evidence_token(proof["captured_at"]):
+        raise Hold("Invalid current_source_proof captured_at value")
+    return proof_id, proof_sha256
+
+
+def _validate_v2_source_evidence(item, unit, post_id, source_version, digest, proof_id, proof_sha256):
+    if "provenance_status" in item:
+        raise Hold("Legacy provenance_status is not permitted in v2 manifests")
+    if isinstance(source_version, str) and not _valid_evidence_token(source_version):
+        raise Hold("Invalid source_version in v2 source record")
+    receipt = item.get("receipt")
+    provenance = item.get("provenance")
+    if not isinstance(receipt, dict) or not isinstance(provenance, dict):
+        raise Hold("Candidate v2 source requires structured receipt and two-axis provenance")
+    receipt_keys = set(receipt)
+    if (not V2_RECEIPT_REQUIRED_KEYS.issubset(receipt_keys)
+            or not receipt_keys.issubset(V2_RECEIPT_ALLOWED_KEYS)
+            or not _valid_receipt(receipt)):
+        raise Hold("Invalid structured receipt in v2 source record")
+    if "captured_at" in receipt and not _valid_evidence_token(receipt["captured_at"]):
+        raise Hold("Invalid receipt captured_at value in v2 source record")
+    receipt_id = receipt["receipt_id"]
+    if (not _valid_evidence_token(receipt_id)
+            or receipt["proof_id"] != proof_id
+            or receipt["proof_sha256"] != proof_sha256
+            or receipt["source_unit"] != unit
+            or type(receipt["post_id"]) is not int or receipt["post_id"] != post_id
+            or type(receipt["source_version"]) is not type(source_version)
+            or receipt["source_version"] != source_version
+            or receipt["text_sha256"] != digest):
+        raise Hold("Source receipt is not bound to the current-source proof and source record")
+    if set(provenance) != PROVENANCE_REQUIRED_KEYS:
+        raise Hold("Invalid two-axis provenance fields in v2 source record")
+    if (not _valid_provenance_status(provenance["current_source_status"])
+            or not _valid_historical_original_status(provenance["historical_original_status"])):
+        raise Hold("Invalid two-axis source provenance status")
+    if (provenance["proof_id"] != proof_id
+            or provenance["proof_sha256"] != proof_sha256
+            or provenance["receipt_id"] != receipt_id):
+        raise Hold("Source provenance is not bound to the current-source proof and receipt")
+
+
 def _load_candidate(root, manifest, expected_digest):
     root = _private_path(root)
     manifest = _private_path(manifest)
@@ -181,15 +284,20 @@ def _load_candidate(root, manifest, expected_digest):
         data = _json(raw)
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise Hold("Candidate manifest is not valid UTF-8 JSON") from exc
-    if (not isinstance(data, dict) or data.get("schema") != SCHEMA
+    if (not isinstance(data, dict) or data.get("schema") not in SUPPORTED_SCHEMAS
             or data.get("status") != "candidate_only_not_runtime"):
         raise Hold("Unsupported private candidate schema or status")
+    schema = data["schema"]
     if (data.get("public") is True or data.get("redistributable") is True
             or data.get("publishable") is True or data.get("runtime_eligible") is True):
         raise Hold("Candidate manifest declares disallowed public or runtime scope")
     for scope_key in ("rights_status", "consent_scope"):
         if scope_key in data and data[scope_key] != RIGHTS:
             raise Hold("Candidate manifest declares unsupported rights or consent scope")
+    proof_binding = (
+        _validate_current_source_proof(data.get("current_source_proof"))
+        if schema == SCHEMA_V2 else None
+    )
     sources = data.get("sources")
     memberships = data.get("memberships")
     if not isinstance(sources, list) or not isinstance(memberships, dict) or len(memberships) < 2:
@@ -201,21 +309,26 @@ def _load_candidate(root, manifest, expected_digest):
         unit = item.get("source_unit")
         post_id = item.get("post_id")
         source_version = item.get("source_version")
-        receipt = item.get("receipt")
-        provenance_status = item.get("provenance_status")
         rights_status = item.get("rights_status")
         digest = item.get("text_sha256")
         count = item.get("word_count")
         if (not isinstance(unit, str) or not UNIT.fullmatch(unit) or unit in records
                 or type(post_id) is not int or post_id <= 0 or unit != f"wp_post_{post_id}"
                 or not _valid_source_version(source_version)
-                or not _valid_receipt(receipt)
-                or not _valid_provenance_status(provenance_status)
                 or rights_status != RIGHTS
                 or ("consent_scope" in item and item["consent_scope"] != RIGHTS)
                 or not isinstance(digest, str) or not SHA256.fullmatch(digest)
                 or type(count) is not int or count < 300):
             raise Hold("Invalid source lineage, provenance, rights or minimum word count")
+        if schema == SCHEMA:
+            receipt = item.get("receipt")
+            provenance_status = item.get("provenance_status")
+            if not _valid_receipt(receipt) or not _valid_provenance_status(provenance_status):
+                raise Hold("Invalid source lineage, provenance, rights or minimum word count")
+        else:
+            _validate_v2_source_evidence(
+                item, unit, post_id, source_version, digest, *proof_binding
+            )
         records[unit] = (digest, count)
     documents = {}
     for profile, units in memberships.items():
