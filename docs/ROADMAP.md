@@ -28,7 +28,7 @@ effect, credentials, new service, release, or license grant follows.
 
 #### Private candidate evaluation
 
-Run this only on an authorized local POSIX machine with Pennovia installed and the exact Ollama tag already available on loopback. Keep the Graphova candidate directory, its manifest, the brief, any fact packet and the new output directory as real (non-symlink) paths outside Git worktrees and CI workspaces. Obtain the manifest SHA-256 from an independently authenticated handoff. Confirm each author's consent for internal refinement and local review, source lineage, and the declared redistribution restriction before using `--attest`. The command checks the pinned manifest, Graphova materializer source records (`source_unit`, matching positive `post_id`, `source_version`, `receipt`, verified provenance, `rights_status` set to `INTERNAL_REFINEMENT_ONLY_NO_REDISTRIBUTION`, `text_sha256`, and `word_count >= 300`), and source bytes without fabricating missing evidence. The operator establishes authorization.
+Run this only on an authorized local POSIX machine with Pennovia installed, using provider-neutral authorized ActoNet consultation (`--prepare-only` + `--ingest-responses` or an authorized `--consult-url` / host transport; no mandatory Ollama dependency). Keep the Graphova candidate directory, its manifest, the brief, any fact packet and the new output directory as real (non-symlink) paths outside Git worktrees and CI workspaces. Obtain the manifest SHA-256 from an independently authenticated handoff. Confirm each author's consent for internal refinement and local review, source lineage, and the declared redistribution restriction before using `--attest`. Outbound consultation requests use only aggregated statistical style descriptors plus the brief/fact leads—never raw private excerpts, `sample_sentences`, `signature_phrases`, author labels, source IDs/URLs, or holdout text. Matched arms use identical `--provider`, `--model`, `--max-tokens` (default `1800`), `--temperature` (default `0.7`), `allow_fallback: false`, and `system_source: "caller"`, with randomized arm order and explicit seed disclosure (`seed_supported: false` when omitted). The command checks the pinned manifest, Graphova materializer source records (`source_unit`, matching positive `post_id`, `source_version`, `receipt`, verified provenance, `rights_status` set to `INTERNAL_REFINEMENT_ONLY_NO_REDISTRIBUTION`, `text_sha256`, and `word_count >= 300`), and source bytes without fabricating missing evidence. The operator establishes authorization.
 
 **Manifest versions and local-only two-axis provenance adapter:**
 - `graphova.private_voice_candidate_manifest.v1` requires a single positive `provenance_status` string and continues to reject ambiguous legacy literals such as `CURRENT_WP_VERSION_HISTORICAL_ORIGINAL_UNVERIFIED`.
@@ -54,7 +54,16 @@ python -m validation.paired_voice private-local \
   --manifest /private/path/candidate-manifest.json \
   --manifest-sha256 "$AUTHENTICATED_MANIFEST_SHA256" \
   --brief /private/path/turkish-brief.txt \
-  --model 'qwen2.5:1.5b' \
+  --provider groq \
+  --model 'openai/gpt-oss-120b' \
+  --prepare-only \
+  --output /private/path/prepared-run \
+  --attest
+
+python -m validation.paired_voice private-local \
+  --prepared-dir /private/path/prepared-run \
+  --ingest-responses /private/path/gateway-responses.json \
+  --responses-sha256 "$AUTHENTICATED_RESPONSES_SHA256" \
   --output /private/path/new-review-run \
   --attest
 ```

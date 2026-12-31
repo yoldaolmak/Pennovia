@@ -36,7 +36,7 @@ Studio opens at **http://127.0.0.1:8765**. Stop it with Ctrl+C.
 
 Add public HTTPS article links, pasted writing or TXT/HTML/PDF files. Extract a profile, save or import its JSON, choose a model provider, edit the draft and review its style. Download TXT/HTML/PDF or export to Google Drive or a WordPress **draft**.
 
-Analysis needs no model key. Generation requires Ollama running locally or a configured provider. Studio selects Ollama by default; it never silently substitutes mock text. Browser work is not saved across reloads.
+Analysis needs no model key. Generation requires a configured provider (OpenAI, Anthropic, OpenRouter, Codex CLI, or optional local Ollama). Studio selects OpenAI by default; it never silently substitutes mock text. Browser work is not saved across reloads.
 
 ## CLI
 

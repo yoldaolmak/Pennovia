@@ -340,9 +340,10 @@ def generate(profile: VoiceProfile, content_type: str, topic: str,
              **kwargs) -> str | OllamaGeneration:
     """
     backend: "auto" | "openai" | "anthropic" | "openrouter" | "ollama" | "codex"
-    "auto" chooses one configured provider in priority order:
-    anthropic → openrouter → openai → ollama. Never retry with another
+    "auto" chooses one configured cloud provider in priority order:
+    anthropic → openrouter → openai. Never retry with another
     provider after a failure; implicit cross-provider transfer is unsafe.
+    "ollama" is an explicit optional compatibility backend, not selected by "auto".
     """
     if fact_packet is not None:
         from .facts import FactPacket
@@ -355,16 +356,10 @@ def generate(profile: VoiceProfile, content_type: str, topic: str,
             return generate_openrouter(profile, content_type, topic, **kwargs)
         if os.environ.get("OPENAI_API_KEY"):
             return generate_openai(profile, content_type, topic, **kwargs)
-        try:
-            if return_metadata:
-                return generate_ollama(
-                    profile, content_type, topic, return_metadata=True
-                )
-            return generate_ollama(profile, content_type, topic)
-        except RuntimeError as exc:
-            raise RuntimeError(
-                "No usable LLM backend: configure a cloud provider or check local Ollama"
-            ) from exc
+        raise RuntimeError(
+            "No configured LLM backend: set ANTHROPIC_API_KEY, OPENROUTER_API_KEY, "
+            "or OPENAI_API_KEY, or specify an explicit backend (e.g. 'codex' or optional 'ollama')"
+        )
     elif backend == "openai":
         return generate_openai(profile, content_type, topic, **kwargs)
     elif backend == "anthropic":

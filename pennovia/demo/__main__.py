@@ -97,7 +97,7 @@ def run():
     print("  export ANTHROPIC_API_KEY=sk-ant-...")
     print("  export OPENAI_API_KEY=sk-...")
     print("  export OPENROUTER_API_KEY=sk-or-...")
-    print("  export PENNOVIA_BACKEND=ollama  (local Ollama)")
+    print("  export PENNOVIA_BACKEND=ollama  (optional local Ollama)")
 
 
 def _mock_content() -> str:

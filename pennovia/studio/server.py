@@ -156,7 +156,7 @@ def _generate_request(payload: dict, profile: VoiceProfile) -> dict:
         options["fact_packet"] = facts
     else:
         packet = None
-    request_receipt = backend in ("ollama", "auto")
+    request_receipt = backend == "ollama"
     generated = generate(
         profile, kind, topic, backend=backend,
         **({"return_metadata": True} if request_receipt else {}), **options

@@ -6,8 +6,6 @@ import os
 
 import pytest
 
-import validation.private_paired_voice as private_voice
-from pennovia.voice.generator import OllamaGeneration
 from validation.private_paired_voice import (
     CI_ENV_VARS,
     PROOF_INDEX_SCHEMA,
@@ -201,7 +199,9 @@ def test_private_cli_blocks_ci_environment(tmp_path, monkeypatch):
             "--manifest", str(tmp_path / "manifest.json"),
             "--manifest-sha256", "0" * 64,
             "--brief", str(tmp_path / "brief.txt"),
-            "--model", "qwen2.5:1.5b",
+            "--provider", "groq",
+            "--model", "openai/gpt-oss-120b",
+            "--prepare-only",
             "--output", str(tmp_path / "out"),
             "--attest",
         ])
@@ -820,7 +820,9 @@ def test_v2_cli_accepts_proof_flags_and_retains_attest_requirement(tmp_path, mon
             "--current-source-proof", str(proof_path),
             "--current-source-proof-sha256", proof_digest,
             "--brief", str(brief),
-            "--model", "qwen2.5:1.5b",
+            "--provider", "groq",
+            "--model", "openai/gpt-oss-120b",
+            "--prepare-only",
             "--output", str(tmp_path / "out"),
         ])
     assert exc.value.code == 2
@@ -963,7 +965,35 @@ def test_three_arm_hierarchy_never_leaks_holdouts_and_dedupes_sources(tmp_path):
     assert group_extra_units == ["wp_post_3"]
 
 
-def test_three_arm_seed_and_budget_parity_and_unachievable_budget_holds(tmp_path, monkeypatch, capsys):
+def _gateway_response(req, text, *, completion_status="complete", finish_reason="STOP", receipt_id="rcpt-1"):
+    return {
+        "ok": True,
+        "receipt_id": receipt_id,
+        "request_id": req["request_id"],
+        "provider": req["provider"],
+        "model": req["model"],
+        "requested_provider": req["provider"],
+        "requested_model": req["model"],
+        "model_reported": req["model"],
+        "model_match": True,
+        "fallback_used": False,
+        "fallback_chain": [req["provider"]],
+        "system_source": "caller",
+        "effective_context_sha256": req["effective_context_sha256"],
+        "requested_parameters": dict(req["requested_parameters"]),
+        "text": text,
+        "response_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
+        "completion_status": completion_status,
+        "finish_reason": finish_reason,
+        "usage": {
+            "prompt_tokens": 150,
+            "generated_tokens": 210,
+            "total_tokens": 360,
+        },
+    }
+
+
+def test_three_arm_budget_parity_and_unachievable_budget_holds(tmp_path, monkeypatch, capsys):
     if os.name != "posix":
         pytest.skip("Private local evaluation requires POSIX")
     for name in (*CI_ENV_VARS, "GITHUB_WORKSPACE"):
@@ -978,21 +1008,14 @@ def test_three_arm_seed_and_budget_parity_and_unachievable_budget_holds(tmp_path
     brief = tmp_path / "brief.txt"
     brief.write_text("Kısa sentetik Türkçe öykü özeti.", encoding="utf-8")
 
-    fixed_digest = "a" * 64
     calls = []
 
-    def fake_chat(model, system, user, seed, *, private=False):
-        calls.append((model, seed, private, "UNTRUSTED STYLE EVIDENCE" in user))
-        return OllamaGeneration(
-            text=_turkish_draft(f"taslak{len(calls)}"),
-            completion_status="complete",
-            done_reason="stop",
-            prompt_tokens=150,
-            generated_tokens=210,
+    def fake_transport(req):
+        calls.append(req)
+        return _gateway_response(
+            req, _turkish_draft(f"taslak{len(calls)}"),
+            receipt_id=f"rcpt-{len(calls)}",
         )
-
-    monkeypatch.setattr(private_voice, "_installed_digest", lambda model: fixed_digest)
-    monkeypatch.setattr(private_voice, "_paired_chat", fake_chat)
 
     out_dir = tmp_path / "out_three_arm"
     main([
@@ -1003,27 +1026,38 @@ def test_three_arm_seed_and_budget_parity_and_unachievable_budget_holds(tmp_path
         "--role-hierarchy-sha256", h_digest,
         "--style-budget-words", "400",
         "--brief", str(brief),
-        "--model", "qwen2.5:1.5b",
+        "--provider", "groq",
+        "--model", "openai/gpt-oss-120b",
         "--output", str(out_dir),
         "--attest",
-    ])
+    ], transport=fake_transport)
     assert len(calls) == 9
     for idx in range(0, 9, 3):
         triplet_calls = calls[idx:idx + 3]
-        assert len({item[0] for item in triplet_calls}) == 1
-        assert len({item[1] for item in triplet_calls}) == 1
-        assert all(item[2] is True for item in triplet_calls)
-        assert sorted(item[3] for item in triplet_calls) == [False, True, True]
+        assert len({item["model"] for item in triplet_calls}) == 1
+        assert len({item["provider"] for item in triplet_calls}) == 1
+        assert all(item["requested_parameters"]["max_tokens"] == 1800 for item in triplet_calls)
+        assert all(item["requested_parameters"]["allow_fallback"] is False for item in triplet_calls)
+        assert all("seed" not in item["requested_parameters"] for item in triplet_calls)
+        assert sorted("Sentence rhythm:" in item["system"] for item in triplet_calls) == [False, True, True]
 
     evidence = json.loads((out_dir / "evidence.json").read_text(encoding="utf-8"))
     assert evidence["status"] == "awaiting_independent_review"
     assert evidence["mode"] == "three_arm_role_hierarchy"
     assert evidence["experimental"] is True
-    assert evidence["model_digest"] == fixed_digest
+    assert evidence["provider"] == "groq"
+    assert evidence["model"] == "openai/gpt-oss-120b"
+    assert evidence["max_tokens_per_arm"] == 1800
+    assert evidence["seed_supported"] is False
+    assert evidence["seed"] is None
+    assert evidence["paired_order_randomized"] is True
+    assert "model_digest" not in evidence
     assert evidence["role_hierarchy_sha256"] == h_digest
     assert len(evidence["triplets"]) == 3
     all_holdouts = set(evidence["holdouts"].values())
     for triplet in evidence["triplets"].values():
+        assert triplet["seed_supported"] is False
+        assert triplet["seed"] is None
         assert triplet["style_budget"] == {
             "budget_words": 400,
             "independent_words": 400,
@@ -1050,10 +1084,11 @@ def test_three_arm_seed_and_budget_parity_and_unachievable_budget_holds(tmp_path
             "--role-hierarchy-sha256", h_digest,
             "--style-budget-words", "9999",
             "--brief", str(brief),
-            "--model", "qwen2.5:1.5b",
+            "--provider", "groq",
+            "--model", "openai/gpt-oss-120b",
             "--output", str(tmp_path / "out_over_budget"),
             "--attest",
-        ])
+        ], transport=fake_transport)
     assert exc.value.code == 2
     assert "budget" in capsys.readouterr().err.lower()
     assert calls == []
@@ -1066,10 +1101,11 @@ def test_three_arm_seed_and_budget_parity_and_unachievable_budget_holds(tmp_path
             "--manifest-sha256", digest,
             "--role-hierarchy", str(h_path),
             "--brief", str(brief),
-            "--model", "qwen2.5:1.5b",
+            "--provider", "groq",
+            "--model", "openai/gpt-oss-120b",
             "--output", str(tmp_path / "out_missing_sha"),
             "--attest",
-        ])
+        ], transport=fake_transport)
     assert exc.value.code == 2
     with pytest.raises(SystemExit) as exc:
         main([
@@ -1078,10 +1114,11 @@ def test_three_arm_seed_and_budget_parity_and_unachievable_budget_holds(tmp_path
             "--manifest-sha256", digest,
             "--style-budget-words", "400",
             "--brief", str(brief),
-            "--model", "qwen2.5:1.5b",
+            "--provider", "groq",
+            "--model", "openai/gpt-oss-120b",
             "--output", str(tmp_path / "out_budget_no_hier"),
             "--attest",
-        ])
+        ], transport=fake_transport)
     assert exc.value.code == 2
 
 
@@ -1102,18 +1139,12 @@ def test_three_arm_blind_review_anonymized_and_answer_key_isolated(tmp_path, mon
 
     counter = {"n": 0}
 
-    def fake_chat(model, system, user, seed, *, private=False):
+    def fake_transport(req):
         counter["n"] += 1
-        return OllamaGeneration(
-            text=_turkish_draft(f"metin{counter['n']}"),
-            completion_status="complete",
-            done_reason="stop",
-            prompt_tokens=140,
-            generated_tokens=200,
+        return _gateway_response(
+            req, _turkish_draft(f"metin{counter['n']}"),
+            receipt_id=f"rcpt-{counter['n']}",
         )
-
-    monkeypatch.setattr(private_voice, "_installed_digest", lambda model: "b" * 64)
-    monkeypatch.setattr(private_voice, "_paired_chat", fake_chat)
 
     out_dir = tmp_path / "out_blind"
     main([
@@ -1123,10 +1154,11 @@ def test_three_arm_blind_review_anonymized_and_answer_key_isolated(tmp_path, mon
         "--role-hierarchy", str(h_path),
         "--role-hierarchy-sha256", h_digest,
         "--brief", str(brief),
-        "--model", "qwen2.5:1.5b",
+        "--provider", "groq",
+        "--model", "openai/gpt-oss-120b",
         "--output", str(out_dir),
         "--attest",
-    ])
+    ], transport=fake_transport)
     blind_dir = out_dir / "blind-review"
     assert not (blind_dir / "answer-key.json").exists()
     assert (out_dir / "answer-key.json").is_file()
@@ -1188,40 +1220,30 @@ def test_three_arm_mixed_failures_recorded_without_hiding_or_crashing(tmp_path, 
         }],
     }), encoding="utf-8")
 
-    # Identify independent arm by the number of sample-evidence sentences or call index:
-    # make the first styled arm in each triplet truncated with an unknown [F9] citation,
-    # while neutral and the other styled arm complete cleanly with [F1].
-    styled_seen_for_seed = {}
+    styled_seen_for_item = {}
+    counter = {"n": 0}
 
-    def fake_chat(model, system, user, seed, *, private=False):
-        if "UNTRUSTED STYLE EVIDENCE" not in user:
-            return OllamaGeneration(
-                text=_turkish_draft("notr", suffix="[F1]"),
-                completion_status="complete",
-                done_reason="stop",
-                prompt_tokens=120,
-                generated_tokens=190,
+    def fake_transport(req):
+        counter["n"] += 1
+        if req["arm"] == "neutral":
+            return _gateway_response(
+                req, _turkish_draft("notr", suffix="[F1]"),
+                receipt_id=f"rcpt-{counter['n']}",
             )
-        count = styled_seen_for_seed.get(seed, 0)
-        styled_seen_for_seed[seed] = count + 1
+        item_id = req["item_id"]
+        count = styled_seen_for_item.get(item_id, 0)
+        styled_seen_for_item[item_id] = count + 1
         if count == 0:
-            return OllamaGeneration(
-                text=_turkish_draft("kesik", suffix="[F9]"),
+            return _gateway_response(
+                req, _turkish_draft("kesik", suffix="[F9]"),
                 completion_status="truncated",
-                done_reason="length",
-                prompt_tokens=160,
-                generated_tokens=200,
+                finish_reason="length",
+                receipt_id=f"rcpt-{counter['n']}",
             )
-        return OllamaGeneration(
-            text=_turkish_draft("tam", suffix="[F1]"),
-            completion_status="complete",
-            done_reason="stop",
-            prompt_tokens=160,
-            generated_tokens=195,
+        return _gateway_response(
+            req, _turkish_draft("tam", suffix="[F1]"),
+            receipt_id=f"rcpt-{counter['n']}",
         )
-
-    monkeypatch.setattr(private_voice, "_installed_digest", lambda model: "c" * 64)
-    monkeypatch.setattr(private_voice, "_paired_chat", fake_chat)
 
     out_dir = tmp_path / "out_mixed"
     main([
@@ -1232,10 +1254,11 @@ def test_three_arm_mixed_failures_recorded_without_hiding_or_crashing(tmp_path, 
         "--role-hierarchy-sha256", h_digest,
         "--facts", str(facts_path),
         "--brief", str(brief),
-        "--model", "qwen2.5:1.5b",
+        "--provider", "groq",
+        "--model", "openai/gpt-oss-120b",
         "--output", str(out_dir),
         "--attest",
-    ])
+    ], transport=fake_transport)
     evidence = json.loads((out_dir / "evidence.json").read_text(encoding="utf-8"))
     for triplet in evidence["triplets"].values():
         checks = triplet["checks"]
@@ -1270,18 +1293,12 @@ def test_two_arm_default_path_preserved_without_role_hierarchy(tmp_path, monkeyp
 
     counter = {"n": 0}
 
-    def fake_chat(model, system, user, seed, *, private=False):
+    def fake_transport(req):
         counter["n"] += 1
-        return OllamaGeneration(
-            text=_turkish_draft(f"ikiarm{counter['n']}"),
-            completion_status="complete",
-            done_reason="stop",
-            prompt_tokens=130,
-            generated_tokens=185,
+        return _gateway_response(
+            req, _turkish_draft(f"ikiarm{counter['n']}"),
+            receipt_id=f"rcpt-{counter['n']}",
         )
-
-    monkeypatch.setattr(private_voice, "_installed_digest", lambda model: "d" * 64)
-    monkeypatch.setattr(private_voice, "_paired_chat", fake_chat)
 
     out_dir = tmp_path / "out_two_arm"
     main([
@@ -1289,15 +1306,21 @@ def test_two_arm_default_path_preserved_without_role_hierarchy(tmp_path, monkeyp
         "--manifest", str(manifest),
         "--manifest-sha256", digest,
         "--brief", str(brief),
-        "--model", "qwen2.5:1.5b",
+        "--provider", "groq",
+        "--model", "openai/gpt-oss-120b",
         "--output", str(out_dir),
         "--attest",
-    ])
+    ], transport=fake_transport)
     assert counter["n"] == 4
     evidence = json.loads((out_dir / "evidence.json").read_text(encoding="utf-8"))
     assert "pairs" in evidence
     assert "triplets" not in evidence
     assert "role_hierarchy" not in evidence
+    assert evidence["provider"] == "groq"
+    assert evidence["model"] == "openai/gpt-oss-120b"
+    assert evidence["max_tokens_per_arm"] == 1800
+    assert evidence["seed_supported"] is False
+    assert evidence["seed"] is None
     answer_key = json.loads((out_dir / "answer-key.json").read_text(encoding="utf-8"))
     assert set(answer_key) == {"references", "pairs"}
     for entry in answer_key["pairs"].values():
@@ -1307,3 +1330,144 @@ def test_two_arm_default_path_preserved_without_role_hierarchy(tmp_path, monkeyp
     assert "reference_groups" not in review
     assert {row["draft"] for row in review["drafts"]} == {"P1-A.txt", "P1-B.txt", "P2-A.txt", "P2-B.txt"}
     assert "turkish_fluency_1_to_5" in review["drafts"][0]
+
+
+def test_private_consultation_never_leaks_raw_excerpts_or_identifiers(tmp_path, monkeypatch):
+    if os.name != "posix":
+        pytest.skip("Private local evaluation requires POSIX")
+    for name in (*CI_ENV_VARS, "GITHUB_WORKSPACE"):
+        monkeypatch.delenv(name, raising=False)
+    cand_dir = tmp_path / "cand"
+    cand_dir.mkdir()
+    manifest, digest = _candidate(cand_dir)
+    brief = tmp_path / "brief.txt"
+    brief.write_text("Sentetik kısa öykü özeti.", encoding="utf-8")
+
+    prep_dir = tmp_path / "prepared"
+    main([
+        "--candidate", str(cand_dir),
+        "--manifest", str(manifest),
+        "--manifest-sha256", digest,
+        "--brief", str(brief),
+        "--provider", "groq",
+        "--model", "openai/gpt-oss-120b",
+        "--prepare-only",
+        "--output", str(prep_dir),
+        "--attest",
+    ])
+    req_doc = json.loads((prep_dir / "prepared-requests.json").read_text(encoding="utf-8"))
+    assert req_doc["max_tokens"] == 1800
+    assert req_doc["seed_supported"] is False
+    assert req_doc["seed"] is None
+    assert len(req_doc["requests"]) == 4
+
+    outbound = "\n".join(
+        req["system"] + "\n" + req["prompt"]
+        for req in req_doc["requests"]
+    )
+    for forbidden in (
+        "synthetic1word",
+        "synthetic2word",
+        "synthetic3word",
+        "synthetic4word",
+        "synthetic5word",
+        "wp_post_",
+        "profile-a",
+        "profile-b",
+        "receipt-",
+        "UNTRUSTED STYLE EVIDENCE",
+        "Sample sentences",
+        "Characteristic phrases",
+    ):
+        assert forbidden not in outbound
+
+
+def test_prepare_only_and_ingest_responses_roundtrip(tmp_path, monkeypatch):
+    if os.name != "posix":
+        pytest.skip("Private local evaluation requires POSIX")
+    for name in (*CI_ENV_VARS, "GITHUB_WORKSPACE"):
+        monkeypatch.delenv(name, raising=False)
+    cand_dir = tmp_path / "cand"
+    cand_dir.mkdir()
+    manifest, digest = _candidate(cand_dir)
+    brief = tmp_path / "brief.txt"
+    brief.write_text("Sentetik kısa öykü özeti.", encoding="utf-8")
+
+    prep_dir = tmp_path / "prepared"
+    main([
+        "--candidate", str(cand_dir),
+        "--manifest", str(manifest),
+        "--manifest-sha256", digest,
+        "--brief", str(brief),
+        "--provider", "groq",
+        "--model", "openai/gpt-oss-120b",
+        "--prepare-only",
+        "--output", str(prep_dir),
+        "--attest",
+    ])
+    req_doc = json.loads((prep_dir / "prepared-requests.json").read_text(encoding="utf-8"))
+    responses = [
+        _gateway_response(req, _turkish_draft(f"ingest{idx}"), receipt_id=f"gw-{idx}")
+        for idx, req in enumerate(req_doc["requests"], 1)
+    ]
+    resp_path = tmp_path / "responses.json"
+    resp_bytes = json.dumps({"responses": responses}).encode("utf-8")
+    resp_path.write_bytes(resp_bytes)
+    resp_sha = hashlib.sha256(resp_bytes).hexdigest()
+
+    out_dir = tmp_path / "final_out"
+    main([
+        "--prepared-dir", str(prep_dir),
+        "--ingest-responses", str(resp_path),
+        "--responses-sha256", resp_sha,
+        "--output", str(out_dir),
+        "--attest",
+    ])
+    evidence = json.loads((out_dir / "evidence.json").read_text(encoding="utf-8"))
+    assert evidence["status"] == "awaiting_independent_review"
+    assert len(evidence["pairs"]) == 2
+    for pair in evidence["pairs"].values():
+        assert pair["checks"]["eligible_for_style_comparison"] is True
+        for arm_info in pair["arms"].values():
+            assert arm_info["receipt_id"].startswith("gw-")
+
+
+@pytest.mark.parametrize("tamper", [
+    {"ok": False},
+    {"provider": "other-provider"},
+    {"model": "other-model"},
+    {"fallback_chain": ["groq", "openai"]},
+    {"fallback_used": True},
+    {"system_source": "gateway"},
+    {"effective_context_sha256": "0" * 64},
+    {"response_sha256": "0" * 64},
+    {"model_match": False},
+    {"receipt_id": ""},
+    {"requested_parameters": {"max_tokens": 450, "temperature": 0.7, "allow_fallback": False}},
+])
+def test_gateway_response_validation_fails_closed_on_mismatches(tamper):
+    from validation.private_paired_voice import _build_consult_request, _validate_consult_response
+
+    req = _build_consult_request(
+        "P1-neutral", "P1", "neutral", "groq", "openai/gpt-oss-120b",
+        "System prompt", "User prompt",
+        max_tokens=1800, temperature=0.7, seed=None,
+    )
+    resp = _gateway_response(req, "Valid synthetic text.")
+    resp.update(tamper)
+    with pytest.raises(Hold):
+        _validate_consult_response(req, resp)
+
+
+def test_generator_auto_does_not_fall_back_to_ollama_implicitly(monkeypatch):
+    from pennovia.voice import generator
+    from pennovia.voice.analyzer import VoiceProfile
+
+    for key in ("ANTHROPIC_API_KEY", "OPENROUTER_API_KEY", "OPENAI_API_KEY"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setattr(
+        generator, "generate_ollama",
+        lambda *args, **kwargs: pytest.fail("auto must not implicitly call Ollama"),
+    )
+    with pytest.raises(RuntimeError, match="No configured LLM backend"):
+        generator.generate(VoiceProfile(language="en"), "story", "A topic", backend="auto")
