@@ -14,7 +14,16 @@ Offline tests use synthetic responses. They verify adapter behavior, **not** liv
 
 The separate [Benchmark Contracts & Release Gate](../.github/workflows/live-model-release.yml) workflow runs `--source-only` authenticated benchmark checks (`validation/live_model.py --source-only` and `validation/paired_voice.py --source-only`) and verified response-contract tests in CI, without local Ollama installation or inference. Local Ollama runtime support and model cache seeding have been removed.
 
-Public release remains explicitly blocked in CI until an authorized private operator completes external model evaluation via provider-neutral ActoNet consultation (`validation/paired_voice.py private-local`) and supplies a verified live-model attestation receipt. No claim of calibrated voice fidelity or factual correctness follows from synthetic CI checks. The bundled demo corpus is illustrative and is **not** used as an authenticated Twain sample.
+The existing release check now accepts a redacted, exact-commit live-model receipt rather than an unconditional failure. After existing authorized private ActoNet evaluation, prepare the receipt locally without copying the corpus, drafts or answer key into Git:
+ 
+```bash
+python -m validation.release_attestation prepare \
+  --evidence /private/existing-run/evidence.json \
+  --commit <exact-candidate-commit> \
+  --output /private/new-redacted-receipt.json
+```
+
+A trusted repository operator supplies the exact JSON bytes in Actions variable `PENNOVIA_LIVE_MODEL_RECEIPT` and separately pins the command's printed SHA-256 in `PENNOVIA_LIVE_MODEL_RECEIPT_SHA256`. No model keys or corpus contents go to CI. The verifier rejects missing, duplicate, stale or malformed receipts, and the existing main CI and immutable tag checks remain. The trusted operator establishes authenticity of the private evidence; a digest alone is not a signature or proof of narrative quality. The receipt proves recorded execution, not independent editorial acceptance. Once the exact main commit is available, the existing workflow may be dispatched from main with those variables set; no release is issued by preparing a receipt. No claim of calibrated voice fidelity or factual correctness follows from synthetic CI checks. The bundled demo corpus is illustrative and is **not** used as an authenticated Twain sample.
 
 ### Historical v0.2.0 evidence
 

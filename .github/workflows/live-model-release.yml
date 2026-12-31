@@ -7,6 +7,10 @@ on:
       - validation/live_model.py
       - validation/paired_voice.py
       - validation/private_paired_voice.py
+      - validation/release_attestation.py
+      - tests/test_release_attestation.py
+      - tests/test_generation_receipt.py
+      - tests/test_actonet_transport.py
       - pennovia/voice/generator.py
       - pennovia/voice/facts.py
       - pennovia/studio/server.py
@@ -58,6 +62,9 @@ jobs:
           tests/test_paired_voice.py
           tests/test_private_paired_voice.py
           tests/test_provider_responses.py
+          tests/test_generation_receipt.py
+          tests/test_actonet_transport.py
+          tests/test_release_attestation.py
       - name: Archive source-only benchmark verification manifests
         if: always()
         uses: actions/upload-artifact@v7
@@ -69,7 +76,7 @@ jobs:
           if-no-files-found: ignore
 
   release:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
     needs: live-model
     runs-on: ubuntu-latest
     timeout-minutes: 25
@@ -117,13 +124,11 @@ jobs:
           done
           echo "No successful main CI found for $GITHUB_SHA"
           exit 1
-      - name: Require verified external live-model attestation receipt (fail-closed)
-        run: |
-          echo "BLOCKED: Public CI cannot securely execute or fabricate live-model attestation." >&2
-          echo "Complete an authorized private ActoNet consultation and receipt ingestion" >&2
-          echo "(validation/paired_voice.py private-local) and supply a verified receipt" >&2
-          echo "before releasing." >&2
-          exit 1
+      - name: Verify external live-model attestation receipt
+        env:
+          PENNOVIA_LIVE_MODEL_RECEIPT: ${{ vars.PENNOVIA_LIVE_MODEL_RECEIPT }}
+          PENNOVIA_LIVE_MODEL_RECEIPT_SHA256: ${{ vars.PENNOVIA_LIVE_MODEL_RECEIPT_SHA256 }}
+        run: python -m validation.release_attestation verify --commit "$GITHUB_SHA"
       - name: Build and inspect distribution
         run: |
           python -m pip install --upgrade build twine

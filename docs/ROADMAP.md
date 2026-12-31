@@ -78,7 +78,14 @@ Offline regression command with synthetic inputs only:
 python -m pytest -q tests/test_private_paired_voice.py tests/test_paired_voice.py tests/test_prompt_fidelity.py tests/test_fact_packet.py tests/test_first_person_consistency.py
 ```
 
-The edit protocol allows static review only. Tests, authenticated private execution and independent review remain unverified. This trial design provides no quality or authorship finding by itself.
+The trial design provides no quality or authorship finding by itself.
+
+#### PR #87 continuation — 2027-01-01
+
+- Existing private corpus remains the source of truth; do not regenerate, clone its ownership, or expose its text to CI.
+- First migration operation `op_20261231T061359Z_9c8a6f20ce2d4e76` was held. `op_20261231T232436Z_cfddaaaff46440c9` produced no diff. `op_20261231T232739Z_6fc5875b5d8f4c35` added provider-neutral completion metadata at `329764f545b08124f3eea45fe60c29e5bf6f20a7`; CI run 53055742197 measured 502 passed, one stale assertion failed and two skipped (Python 3.11, 86.69% coverage).
+- This continuation addresses that assertion and the existing release-receipt and transport contracts. Verify the resulting exact head before acceptance; no actual private model or quality result is claimed.
+- Next large work: use existing manifest/proof and membership/hierarchy to audit corpus completeness, near-duplicate leakage, per-profile coverage, source dominance and style-evidence parity. Preserve six main personas and four specialist modes; compare neutral vs independent vs hierarchical conditions using held-out references and real provider receipts. Optimize with measured evidence, not corpus volume or fabricated scores.
 
 ### Voice Audit and Revision
 

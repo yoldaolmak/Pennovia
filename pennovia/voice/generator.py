@@ -62,9 +62,9 @@ def _normalize_openai_finish_reason(choices, *, native_reason=None) -> tuple[str
                 native_status = "truncated"
             else:
                 native_status = "unknown"
-            if reason == "stop" and native_status == "truncated":
+            if reason == "stop" and native_status != "complete":
                 return "unknown", reason
-            if reason == "length" and native_status == "complete":
+            if reason == "length" and native_status != "truncated":
                 return "unknown", reason
 
     if reason == "stop":

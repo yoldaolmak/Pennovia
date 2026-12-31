@@ -102,7 +102,12 @@ def test_auto_and_removed_legacy_ollama_backend(monkeypatch):
         generator.generate(PROFILE, "story", "Topic", backend="ollama")
 
     monkeypatch.setenv("OPENAI_API_KEY", "fake")
-    assert generator.generate(
+    assert generator.generate(PROFILE, "story", "Topic", backend="auto") == "Cloud draft"
+    receipt = generator.generate(
         PROFILE, "story", "Topic", backend="auto", return_metadata=True
-    ) == "Cloud draft"
-    assert cloud_calls == [{}]
+    )
+    assert isinstance(receipt, generator.GenerationReceipt)
+    assert receipt.text == "Cloud draft"
+    assert receipt.completion_status == "unknown"
+    assert receipt.backend == "openai"
+    assert cloud_calls == [{}, {"return_metadata": True}]

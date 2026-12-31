@@ -234,7 +234,11 @@ def cmd_generate(args):
     _step(3, 3, "Auditing...")
     result = audit(content, profile)
     sim = score(content, profile)
-    review_ok = result.passed()
+    completion_ok = (
+        not isinstance(generated, GenerationReceipt)
+        or generated.completion_status == "complete"
+    )
+    review_ok = result.passed() and completion_ok
     _ok(f"Score: {result.total_score}/100 ({'PASS' if review_ok else 'FAIL'}) | similarity: {sim:.2f}")
     if result.issues:
         _warn(f"Issues: {', '.join(result.issues)}")
@@ -244,7 +248,10 @@ def cmd_generate(args):
     write_private_text(out, exported_content, overwrite=getattr(args, "overwrite", False))
     _ok(f"Saved: {out}")
     if getattr(args, "verbose", False):
-        print("\n" + result.report())
+        report = result.report()
+        if not completion_ok and result.passed():
+            report = report.replace("[PASS]", "[FAIL: generation incomplete or unconfirmed]")
+        print("\n" + report)
 
 
 def _export_all(content, title, formats, destination, *, publish=False):

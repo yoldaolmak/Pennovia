@@ -910,15 +910,22 @@ def _normalize_completion_status(resp: dict) -> tuple[str, str | None]:
         raw_reason = resp.get("done_reason")
     reason_str = raw_reason if isinstance(raw_reason, str) and raw_reason.strip() else None
 
-    for candidate in (raw_status, reason_str):
-        if not isinstance(candidate, str):
-            continue
-        norm = candidate.strip().casefold()
-        if norm in ("complete", "stop"):
-            return "complete", reason_str or candidate
+    def normalize(value):
+        if not isinstance(value, str):
+            return "unknown"
+        norm = value.strip().casefold()
+        if norm in ("complete", "stop", "end_turn", "stop_sequence"):
+            return "complete"
         if norm in ("truncated", "length", "max_tokens"):
-            return "truncated", reason_str or candidate
-    return "unknown", reason_str
+            return "truncated"
+        return "unknown"
+
+    # An explicit unknown, malformed or contradictory reply cannot be upgraded
+    # to a completed generation merely because another field says "stop".
+    supplied = [value for value in (raw_status, raw_reason) if value is not None]
+    statuses = {normalize(value) for value in supplied}
+    status = next(iter(statuses)) if len(statuses) == 1 else "unknown"
+    return status, reason_str
 
 
 def _extract_usage(resp: dict) -> tuple[int | None, int | None, int | None]:
