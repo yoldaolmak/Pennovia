@@ -134,7 +134,7 @@ def _validated_profile(payload: dict) -> VoiceProfile:
 
 
 def _generate_request(payload: dict, profile: VoiceProfile) -> dict:
-    from pennovia.voice.generator import generate
+    from pennovia.voice.generator import GenerationReceipt, generate
 
     topic = _required_string(payload, "topic", limit=500)
     kind = payload.get("content_type")
@@ -156,10 +156,38 @@ def _generate_request(payload: dict, profile: VoiceProfile) -> dict:
         options["fact_packet"] = facts
     else:
         packet = None
-    generated = generate(profile, kind, topic, backend=backend, **options)
-    review = (_review(generated, profile, facts) if packet
-              else _review(generated, profile))
-    return {"draft": generated, "review": review}
+    generated = generate(
+        profile, kind, topic, backend=backend, return_metadata=True, **options
+    )
+    if isinstance(generated, GenerationReceipt):
+        draft = generated.text
+        generation_meta = {
+            "completion_status": generated.completion_status,
+            "finish_reason": generated.finish_reason,
+            "backend": generated.backend or backend,
+            "prompt_tokens": generated.prompt_tokens,
+            "generated_tokens": generated.generated_tokens,
+        }
+    else:
+        draft = generated
+        generation_meta = None
+
+    review = (_review(draft, profile, facts) if packet
+              else _review(draft, profile))
+    if generation_meta is not None:
+        status = generation_meta["completion_status"]
+        if status == "truncated":
+            review["passed"] = False
+            if "generation_truncated" not in review["issues"]:
+                review["issues"].append("generation_truncated")
+        elif status == "unknown":
+            review["passed"] = False
+            if "generation_completion_unknown" not in review["issues"]:
+                review["issues"].append("generation_completion_unknown")
+    result = {"draft": draft, "review": review}
+    if generation_meta is not None:
+        result["generation"] = generation_meta
+    return result
 
 
 def _download_draft(draft: str, title: str, fmt: str) -> tuple[str, bytes, str]:

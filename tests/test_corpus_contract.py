@@ -52,7 +52,7 @@ def test_cli_bad_profile_reports_error_without_traceback(tmp_path):
     profile.write_text("{not json", encoding="utf-8")
     run = subprocess.run(
         [sys.executable, "-m", "pennovia.cli", "generate",
-         "--profile", str(profile), "--topic", "test", "--backend", "ollama"],
+         "--profile", str(profile), "--topic", "test", "--backend", "openai"],
         capture_output=True, text=True, check=False,
     )
     assert run.returncode == 1

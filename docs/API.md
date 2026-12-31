@@ -74,7 +74,7 @@ Language detection covers **Turkish and English**. Ambiguous samples return `aut
 ## voice.generator
 
 ```python
-from pennovia.voice.generator import generate
+from pennovia.voice.generator import GenerationReceipt, generate
 
 content: str = generate(
     profile,
@@ -83,9 +83,21 @@ content: str = generate(
     backend="openai",            # or anthropic, openrouter, codex, auto
     # model="gpt-4o",            # optional: match the chosen provider
 )
+
+receipt: GenerationReceipt = generate(
+    profile,
+    content_type="travel_blog",
+    topic="A weekend in Lisbon",
+    backend="openai",
+    return_metadata=True,
+)
+# receipt.text, receipt.completion_status ("complete" | "truncated" | "unknown"),
+# receipt.finish_reason, receipt.prompt_tokens, receipt.generated_tokens, receipt.backend
 ```
 
 `auto` selects Anthropic → OpenRouter → OpenAI based on configured credentials. CLI supports `PENNOVIA_BACKEND`; Studio defaults to OpenAI. A `model` override must match the provider; Codex CLI does not accept one.
+
+`generate()` returns `str` by default. Passing `return_metadata=True` returns a provider-neutral `GenerationReceipt` normalizing real finish reasons from OpenAI (`stop` → `complete`, `length` → `truncated`), OpenRouter (`stop`/`length`, checking `native_finish_reason` for conflicts), and Anthropic (`end_turn`/`stop_sequence` → `complete`, `max_tokens` → `truncated`); missing, malformed, or conflicting reasons and Codex CLI responses remain `unknown`. CLI and Studio warn on `truncated`/`unknown` receipts, and `pennovia run --dest wordpress --publish` blocks direct publication unless completion is `complete` (local export and WordPress drafts remain available for editing).
 
 ## Explicit factual-source evidence (optional)
 

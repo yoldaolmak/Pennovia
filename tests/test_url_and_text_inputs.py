@@ -196,7 +196,7 @@ def test_run_url_and_paste_through_synthetic_provider_to_exports(
     monkeypatch.setattr(sys, "argv", [
         "pennovia", "run", "--url", "https://example.org/article",
         "--text", SAMPLE, "--language", "tr", "--type", "travel_guide",
-        "--topic", "Yeni bir gezi", "--backend", "ollama",
+        "--topic", "Yeni bir gezi", "--backend", "openrouter",
         "--format", "html,txt", "--dest", str(target),
     ])
     cli.main()

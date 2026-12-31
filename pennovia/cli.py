@@ -180,9 +180,26 @@ def _warn_fact_review(packet, content):
     _warn("Independent factual and firsthand-claim editorial review is required.")
 
 
+def _warn_generation_receipt(generation):
+    from pennovia.voice.generator import GenerationReceipt
+
+    if not isinstance(generation, GenerationReceipt):
+        return
+    if generation.completion_status == "truncated":
+        _warn(
+            "Model stopped at its token limit (truncated). "
+            "Draft may be incomplete; check before using."
+        )
+    elif generation.completion_status == "unknown":
+        _warn(
+            "Model completion status could not be confirmed (unknown). "
+            "Check the draft before relying on it."
+        )
+
+
 def cmd_generate(args):
     from pennovia.voice.analyzer import VoiceProfile
-    from pennovia.voice.generator import generate
+    from pennovia.voice.generator import GenerationReceipt, generate
     from pennovia.audit import audit
     from pennovia.voice.scorer import score
     from pennovia.storage import write_private_text
@@ -205,13 +222,15 @@ def cmd_generate(args):
             kwargs["model"] = args.model
         if getattr(args, "facts_file", None):
             kwargs["fact_packet"] = fact_raw
-        content = generate(
+        generated = generate(
             profile, args.type, args.topic,
-            backend=args.backend, **kwargs
+            backend=args.backend, return_metadata=True, **kwargs
         )
     except RuntimeError as e:
         _fail(str(e))
+    content = generated.text if isinstance(generated, GenerationReceipt) else generated
     _ok(f"{len(content.split()):,} words ({time.time()-t0:.0f}s)")
+    _warn_generation_receipt(generated)
     _step(3, 3, "Auditing...")
     result = audit(content, profile)
     sim = score(content, profile)
@@ -277,7 +296,7 @@ def cmd_export(args):
     fmts = _export_formats(args.format, dest, "html")
     _export_all(content, args.title, fmts, dest, publish=getattr(args, "publish", False))
 
-def _publication_preflight(*, publish, destination, review):
+def _publication_preflight(*, publish, destination, review, generation=None):
     """Reject known incomplete or unsafe one-command WordPress publication.
 
     A heuristic PASS is not factual verification. Author review is mandatory.
@@ -287,6 +306,13 @@ def _publication_preflight(*, publish, destination, review):
         return
     if destination != "wordpress":
         raise ValueError("--publish is only valid for WordPress")
+    from pennovia.voice.generator import GenerationReceipt
+    if isinstance(generation, GenerationReceipt) and generation.completion_status != "complete":
+        raise RuntimeError(
+            "WordPress publication blocked: generation completion is "
+            f"{generation.completion_status}. Save locally, verify and publish "
+            "the edited draft explicitly."
+        )
     hard_issues = {
         "empty_content", "too_short", "unresolved_placeholder",
         "output_language_mismatch", "severe_text_repetition",
@@ -306,7 +332,7 @@ def cmd_run(args):
     if getattr(args, "save_profile", None):
         _check_output_path(args.save_profile, getattr(args, "overwrite", False))
     from pennovia.voice.analyzer import analyze
-    from pennovia.voice.generator import generate
+    from pennovia.voice.generator import GenerationReceipt, generate
     from pennovia.audit import audit
     from pennovia.voice.scorer import score
     STEPS = 5
@@ -329,13 +355,15 @@ def cmd_run(args):
             kwargs["model"] = args.model
         if getattr(args, "facts_file", None):
             kwargs["fact_packet"] = fact_raw
-        content = generate(
+        generated = generate(
             profile, args.type or "travel_blog", args.topic,
-            backend=args.backend or "auto", **kwargs
+            backend=args.backend or "auto", return_metadata=True, **kwargs
         )
     except RuntimeError as e:
         _fail(str(e))
+    content = generated.text if isinstance(generated, GenerationReceipt) else generated
     _ok(f"{len(content.split()):,} words ({time.time()-t0:.0f}s)")
+    _warn_generation_receipt(generated)
     _step(4, STEPS, "Auditing...")
     result = audit(content, profile)
     sim = score(content, profile)
@@ -346,7 +374,7 @@ def cmd_run(args):
     try:
         _publication_preflight(
             publish=getattr(args, "publish", False),
-            destination=dest, review=result,
+            destination=dest, review=result, generation=generated,
         )
     except (RuntimeError, ValueError) as exc:
         _fail(str(exc))
