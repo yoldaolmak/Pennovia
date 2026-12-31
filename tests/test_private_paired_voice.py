@@ -1459,15 +1459,14 @@ def test_gateway_response_validation_fails_closed_on_mismatches(tamper):
         _validate_consult_response(req, resp)
 
 
-def test_generator_auto_does_not_fall_back_to_ollama_implicitly(monkeypatch):
+def test_generator_auto_fails_closed_without_configured_backend(monkeypatch):
     from pennovia.voice import generator
     from pennovia.voice.analyzer import VoiceProfile
 
     for key in ("ANTHROPIC_API_KEY", "OPENROUTER_API_KEY", "OPENAI_API_KEY"):
         monkeypatch.delenv(key, raising=False)
-    monkeypatch.setattr(
-        generator, "generate_ollama",
-        lambda *args, **kwargs: pytest.fail("auto must not implicitly call Ollama"),
-    )
+    assert not hasattr(generator, "generate_ollama")
     with pytest.raises(RuntimeError, match="No configured LLM backend"):
         generator.generate(VoiceProfile(language="en"), "story", "A topic", backend="auto")
+    with pytest.raises(ValueError, match="Unknown backend: ollama"):
+        generator.generate(VoiceProfile(language="en"), "story", "A topic", backend="ollama")

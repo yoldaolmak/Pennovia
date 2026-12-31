@@ -182,7 +182,7 @@ def _warn_fact_review(packet, content):
 
 def cmd_generate(args):
     from pennovia.voice.analyzer import VoiceProfile
-    from pennovia.voice.generator import OllamaGeneration, generate
+    from pennovia.voice.generator import generate
     from pennovia.audit import audit
     from pennovia.voice.scorer import score
     from pennovia.storage import write_private_text
@@ -205,25 +205,18 @@ def cmd_generate(args):
             kwargs["model"] = args.model
         if getattr(args, "facts_file", None):
             kwargs["fact_packet"] = fact_raw
-        generated = generate(
+        content = generate(
             profile, args.type, args.topic,
-            backend=args.backend, return_metadata=True, **kwargs
+            backend=args.backend, **kwargs
         )
     except RuntimeError as e:
         _fail(str(e))
-    content = generated.text if isinstance(generated, OllamaGeneration) else generated
-    completion = (generated.completion_status
-                  if isinstance(generated, OllamaGeneration) else None)
     _ok(f"{len(content.split()):,} words ({time.time()-t0:.0f}s)")
     _step(3, 3, "Auditing...")
     result = audit(content, profile)
     sim = score(content, profile)
-    review_ok = result.passed() and completion in (None, "complete")
+    review_ok = result.passed()
     _ok(f"Score: {result.total_score}/100 ({'PASS' if review_ok else 'FAIL'}) | similarity: {sim:.2f}")
-    if completion == "truncated":
-        _warn("Ollama token budget reached. Draft is incomplete; edit before relying on it.")
-    elif completion == "unknown":
-        _warn("Ollama did not confirm generation completion; inspect the draft.")
     if result.issues:
         _warn(f"Issues: {', '.join(result.issues)}")
     _warn_fact_review(fact_packet, content)
@@ -232,10 +225,7 @@ def cmd_generate(args):
     write_private_text(out, exported_content, overwrite=getattr(args, "overwrite", False))
     _ok(f"Saved: {out}")
     if getattr(args, "verbose", False):
-        report = result.report()
-        if not review_ok and result.passed():
-            report = report.replace("[PASS]", "[FAIL: generation incomplete or unconfirmed]")
-        print("\n" + report)
+        print("\n" + result.report())
 
 
 def _export_all(content, title, formats, destination, *, publish=False):
@@ -287,7 +277,7 @@ def cmd_export(args):
     fmts = _export_formats(args.format, dest, "html")
     _export_all(content, args.title, fmts, dest, publish=getattr(args, "publish", False))
 
-def _publication_preflight(*, publish, destination, review, generation):
+def _publication_preflight(*, publish, destination, review):
     """Reject known incomplete or unsafe one-command WordPress publication.
 
     A heuristic PASS is not factual verification. Author review is mandatory.
@@ -297,14 +287,6 @@ def _publication_preflight(*, publish, destination, review, generation):
         return
     if destination != "wordpress":
         raise ValueError("--publish is only valid for WordPress")
-    from pennovia.voice.generator import OllamaGeneration
-
-    if (isinstance(generation, OllamaGeneration)
-            and generation.completion_status != "complete"):
-        raise RuntimeError(
-            "WordPress publication blocked: local model did not confirm a "
-            "completed draft. Save locally, edit and publish explicitly."
-        )
     hard_issues = {
         "empty_content", "too_short", "unresolved_placeholder",
         "output_language_mismatch", "severe_text_repetition",
@@ -324,7 +306,7 @@ def cmd_run(args):
     if getattr(args, "save_profile", None):
         _check_output_path(args.save_profile, getattr(args, "overwrite", False))
     from pennovia.voice.analyzer import analyze
-    from pennovia.voice.generator import OllamaGeneration, generate
+    from pennovia.voice.generator import generate
     from pennovia.audit import audit
     from pennovia.voice.scorer import score
     STEPS = 5
@@ -347,32 +329,24 @@ def cmd_run(args):
             kwargs["model"] = args.model
         if getattr(args, "facts_file", None):
             kwargs["fact_packet"] = fact_raw
-        generation = generate(
+        content = generate(
             profile, args.type or "travel_blog", args.topic,
-            backend=args.backend or "auto", return_metadata=True, **kwargs
+            backend=args.backend or "auto", **kwargs
         )
     except RuntimeError as e:
         _fail(str(e))
-    content = (generation.text if isinstance(generation, OllamaGeneration)
-               else generation)
-    completion = (generation.completion_status
-                  if isinstance(generation, OllamaGeneration) else None)
     _ok(f"{len(content.split()):,} words ({time.time()-t0:.0f}s)")
     _step(4, STEPS, "Auditing...")
     result = audit(content, profile)
     sim = score(content, profile)
     _ok(f"Score: {result.total_score}/100 | similarity: {sim:.2f}")
-    if completion == "truncated":
-        _warn("Ollama token limit reached: draft incomplete, editorial review required.")
-    elif completion == "unknown":
-        _warn("Ollama completion unconfirmed: editorial review required.")
     if result.issues:
         _warn(f"Issues: {', '.join(result.issues)}")
     _warn_fact_review(fact_packet, content)
     try:
         _publication_preflight(
             publish=getattr(args, "publish", False),
-            destination=dest, review=result, generation=generation,
+            destination=dest, review=result,
         )
     except (RuntimeError, ValueError) as exc:
         _fail(str(exc))
@@ -426,7 +400,7 @@ def main():
                      choices=["travel_blog","travel_guide","magazine","news","story","column"])
     p_g.add_argument("--topic", required=True)
     p_g.add_argument("--backend", default=os.environ.get("PENNOVIA_BACKEND", "auto"),
-                     choices=["auto","openai","anthropic","openrouter","ollama","codex"])
+                     choices=["auto","openai","anthropic","openrouter","codex"])
     p_g.add_argument("--model", help="Override model (e.g. gpt-4o, claude-opus-4-8)")
     p_g.add_argument("--facts-file", help="Optional JSON with explicitly supplied source facts")
     p_g.add_argument("--verify-facts", action="store_true",
@@ -456,7 +430,7 @@ def main():
                      choices=["travel_blog","travel_guide","magazine","news","story","column"])
     p_r.add_argument("--topic", required=True)
     p_r.add_argument("--backend", default=os.environ.get("PENNOVIA_BACKEND", "auto"),
-                     choices=["auto","openai","anthropic","openrouter","ollama","codex"])
+                     choices=["auto","openai","anthropic","openrouter","codex"])
     p_r.add_argument("--model")
     p_r.add_argument("--facts-file", help="Optional JSON with explicitly supplied source facts")
     p_r.add_argument("--verify-facts", action="store_true",

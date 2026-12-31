@@ -55,7 +55,7 @@ def run():
 
     any_key = any(os.environ.get(k) for k in
                   ["OPENAI_API_KEY", "ANTHROPIC_API_KEY", "OPENROUTER_API_KEY"])
-    explicit_local_backend = backend in ("ollama", "codex")
+    explicit_local_backend = backend == "codex"
     if not any_key and not explicit_local_backend:
         print("      [DEMO MODE] No LLM key found — using mock output")
         print("      Set OPENAI_API_KEY, ANTHROPIC_API_KEY or OPENROUTER_API_KEY for real generation")
@@ -97,7 +97,6 @@ def run():
     print("  export ANTHROPIC_API_KEY=sk-ant-...")
     print("  export OPENAI_API_KEY=sk-...")
     print("  export OPENROUTER_API_KEY=sk-or-...")
-    print("  export PENNOVIA_BACKEND=ollama  (optional local Ollama)")
 
 
 def _mock_content() -> str:

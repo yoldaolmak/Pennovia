@@ -59,7 +59,7 @@ Use `VoiceProfile.load(path)` or `VoiceProfile.from_dict(data)` to validate save
 - **System:** content structure, measured style traits and rules against invented facts or firsthand experiences.
 - **User:** topic plus untrusted source-derived examples, phrases and author label.
 
-OpenAI, Anthropic, OpenRouter and Ollama use role-separated messages. Codex CLI receives labeled text, not provider-enforced role separation. Source material may still influence the model; this is not a complete prompt-injection defense.
+OpenAI, Anthropic and OpenRouter use role-separated messages. Codex CLI receives labeled text, not provider-enforced role separation. Source material may still influence the model; this is not a complete prompt-injection defense.
 
 ## Review
 

@@ -1,34 +1,27 @@
-"""Rights-aware, paired live-model voice comparison; not a certification of authorship.
+"""Rights-aware, paired voice-comparison contract & source verification.
 
-Use the same local Ollama model, topic, genre and generation constraints for
-profile-guided and neutral drafts. Never use private author material.
+Public mode supports --source-only benchmark verification. Private operator
+trials use ``private-local`` with provider-neutral ActoNet consultation.
 """
 import argparse
-import csv
 import hashlib
 import json
-import random
 import re
 import sys
 from dataclasses import dataclass
-from datetime import datetime, timezone
 from pathlib import Path
 
 import requests
 from bs4 import BeautifulSoup
 
-from pennovia.content_types.registry import get as get_type
 from pennovia.voice.analyzer import _detect_language, analyze
-from pennovia.voice.generator import (
-    OllamaGeneration, _ollama_receipt, generate,
-)
 from pennovia.voice.integrity import repeated_fourgram_share
 if __package__:
     from .corpus_diagnostics import diagnose_corpus
-    from .live_model import MODEL, OLLAMA, _model_digest, _download_source, select_chapters
+    from .live_model import _download_source, select_chapters
 else:
     from corpus_diagnostics import diagnose_corpus
-    from live_model import MODEL, OLLAMA, _model_digest, _download_source, select_chapters
+    from live_model import _download_source, select_chapters
 
 
 if __package__:
@@ -146,47 +139,6 @@ def load_cases() -> list[Case]:
     return [twain, seyfettin]
 
 
-def _neutral(topic: str, language: str,
-             return_metadata: bool = False,
-             seed: int | None = None) -> str | OllamaGeneration:
-    """Match the content-type structure, topic and model, without style metrics."""
-    ctype = get_type("story")
-    structure = "; ".join(ctype["structure"])
-    system = (
-        f"Write an original fictional {ctype['label'].lower()} in "
-        f"{'Turkish' if language == 'tr' else 'English'}. "
-        f"Use this structure: {structure}. "
-        "Write only the text, with natural paragraphs. Do not invent quotes "
-        "from real people, concrete dates, or verified firsthand encounters. "
-        "Follow the user's 180-260 word target rather than padding."
-    )
-    receipt = _paired_chat(MODEL, system, topic, seed)
-    return receipt if return_metadata else receipt.text
-
-
-def _paired_chat(model: str, system: str, user: str, seed: int | None,
-                 *, private: bool = False) -> OllamaGeneration:
-    options = {"num_predict": MAX_TOKENS}
-    if seed is not None:
-        options["seed"] = seed
-    redirect_policy = {"allow_redirects": False} if private else {}
-    with requests.Session() as session:
-        session.trust_env = False
-        response = session.post(
-            f"{OLLAMA}/api/chat", json={
-                "model": model, "messages": [
-                    {"role": "system", "content": system},
-                    {"role": "user", "content": user},
-                ], "stream": False,
-                "options": options,
-            }, timeout=300, **redirect_policy,
-        )
-        if private and response.status_code != 200:
-            raise RuntimeError("Private local Ollama chat did not return HTTP 200")
-        response.raise_for_status()
-        return _ollama_receipt(response.json())
-
-
 def _fingerprint(text: str, language: str) -> dict[str, float]:
     p = analyze([text], language=language)
     return {key: float(getattr(p, key)) for key in (
@@ -283,23 +235,7 @@ def evaluate_pair(styled: str, neutral: str, case: Case,
     }
 
 
-def _installed_digest(model: str) -> str:
-    """Require an exact local tag before sending any benchmark prompts."""
-    with requests.Session() as session:
-        session.trust_env = False
-        response = session.get(f"{OLLAMA}/api/tags", timeout=15, allow_redirects=False)
-        response.raise_for_status()
-        for entry in response.json().get("models", []):
-            if entry.get("name") == model:
-                digest = entry.get("digest")
-                if isinstance(digest, str) and len(digest) >= 32:
-                    return digest
-                raise RuntimeError(f"Missing local model digest for {model}")
-    raise RuntimeError(f"Required model absent from local Ollama inventory: {model}")
-
-
 def main() -> None:
-    global MODEL
     if sys.argv[1:2] == ["private-local"]:
         if __package__:
             from .private_paired_voice import main as private_main
@@ -308,125 +244,37 @@ def main() -> None:
         private_main(sys.argv[2:])
         return
     parser = argparse.ArgumentParser()
-    parser.add_argument("--model", default=MODEL,
-                        help="Exact authorized, already installed local Ollama tag for both arms")
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--source-only", action="store_true")
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
+    if not args.source_only:
+        parser.error(
+            "Local Ollama paired-voice execution has been removed. "
+            "Use --source-only for public benchmark source verification, or "
+            "'private-local' for provider-neutral ActoNet consultation."
+        )
     cases = load_cases()
     corpus_diagnostics = {
         case.identifier: diagnose_corpus(case.training, (case.held_out,))
         for case in cases
     }
-    if args.source_only:
-        print(json.dumps({"cases": [case.identifier for case in cases],
-                          "languages": [case.language for case in cases],
-                          "source_verified": True,
-                          "corpus_diagnostics": corpus_diagnostics}))
+    summary = {
+        "cases": [case.identifier for case in cases],
+        "languages": [case.language for case in cases],
+        "source_verified": True,
+        "corpus_diagnostics": corpus_diagnostics,
+    }
+    (args.output / "source-evidence.json").write_text(
+        json.dumps(summary, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
+    print(json.dumps(summary))
     contaminated_cases = [
         identifier for identifier, diagnostics in corpus_diagnostics.items()
         if diagnostics["cross_split_duplicate_detected"]
     ]
     if contaminated_cases:
         parser.error("training and held-out samples overlap in " + ", ".join(contaminated_cases))
-    if args.source_only:
-        return
-    MODEL = args.model
-    digest = _installed_digest(MODEL)
-    report = {
-        "status": "paired_exploratory_model_executed",
-        "timestamp_utc": datetime.now(timezone.utc).isoformat(),
-        "provider": "local Ollama", "model": MODEL, "digest": digest,
-        "max_tokens_per_arm": MAX_TOKENS,
-        "method": "One model, one content type, matched topics, 2 cases x 2 topics x 2 arms. "
-                  "Held-out observable stylistic distance, explicit Ollama completion "
-                  "receipts; no blind human review performed.",
-        "not_product_acceptance": True,
-        "cases": [], "pairs": [],
-    }
-    (args.output / "blinded").mkdir(exist_ok=True)
-    key = []
-    reviewer_rows = []
-    for case in cases:
-        report["cases"].append({
-            "id": case.identifier, "author": case.author, "language": case.language,
-            "source_manifest": case.sources,
-            "corpus_diagnostics": corpus_diagnostics[case.identifier],
-            "training_words": [len(text.split()) for text in case.training],
-            "holdout_words": len(case.held_out.split()),
-            "holdout_sha256": hashlib.sha256(case.held_out.encode()).hexdigest(),
-        })
-        profile = analyze(case.training, author_name=case.author, language=case.language)
-        for index, topic in enumerate(TOPICS[case.language], 1):
-            paired_id = f"{case.identifier}-{index}"
-            # Same model, decoding budget and deterministic seed for both
-            # arms. This improves trial reproducibility, not prose quality.
-            seed = int(hashlib.sha256(paired_id.encode()).hexdigest()[:7], 16)
-            styled_response = generate(
-                profile, "story", topic, backend="ollama",
-                model=MODEL, max_tokens=MAX_TOKENS, seed=seed,
-                return_metadata=True,
-            )
-            neutral_response = _neutral(
-                topic, case.language, return_metadata=True, seed=seed
-            )
-            if not isinstance(styled_response, OllamaGeneration):
-                raise RuntimeError("Styled Ollama response is missing its receipt")
-            if not isinstance(neutral_response, OllamaGeneration):
-                raise RuntimeError("Neutral Ollama response is missing its receipt")
-            styled, neutral = styled_response.text, neutral_response.text
-            metrics = evaluate_pair(
-                styled, neutral, case,
-                styled_completion=styled_response.completion_status,
-                neutral_completion=neutral_response.completion_status,
-            )
-            metrics["shared_ollama_seed"] = seed
-            metrics["styled_generated_tokens"] = styled_response.generated_tokens
-            metrics["neutral_generated_tokens"] = neutral_response.generated_tokens
-            metrics["styled_prompt_tokens"] = styled_response.prompt_tokens
-            metrics["neutral_prompt_tokens"] = neutral_response.prompt_tokens
-            order = ["styled", "neutral"]
-            random.Random(int(hashlib.sha256(paired_id.encode()).hexdigest(), 16)).shuffle(order)
-            files = {}
-            for label, arm in zip(("A", "B"), order, strict=True):
-                filename = f"blinded/{paired_id}-{label}.txt"
-                (args.output / filename).write_text(
-                    styled if arm == "styled" else neutral, encoding="utf-8"
-                )
-                files[label] = filename
-                key.append({"pair_id": paired_id, "arm": label, "condition": arm})
-            report["pairs"].append({
-                "id": paired_id, "language": case.language, "topic": topic,
-                "blinded": files, "diagnostics": metrics,
-            })
-            reviewer_rows.append({
-                "pair_id": paired_id, "language": case.language,
-                "file_A": files["A"], "file_B": files["B"],
-                "voice_resemblance_A_1_to_5": "",
-                "voice_resemblance_B_1_to_5": "",
-                "readability_A_1_to_5": "", "readability_B_1_to_5": "",
-                "unsupported_claims_A": "", "unsupported_claims_B": "",
-                "reviewer_id": "", "editorial_notes": "",
-            })
-    (args.output / "answer-key.json").write_text(
-        json.dumps(key, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
-    )
-    with (args.output / "blind-review.csv").open("w", newline="", encoding="utf-8") as dest:
-        writer = csv.DictWriter(dest, fieldnames=list(reviewer_rows[0]))
-        writer.writeheader()
-        writer.writerows(reviewer_rows)
-    (args.output / "evidence.json").write_text(
-        json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
-    )
-    print(json.dumps({
-        "status": report["status"], "model": MODEL,
-        "cases": [case.identifier for case in cases],
-        "pairs": [{"id": pair["id"], **pair["diagnostics"]}
-                  for pair in report["pairs"]],
-        "blind_human_review": "not_performed",
-        "product_acceptance": "not_established",
-    }, ensure_ascii=False))
 
 
 if __name__ == "__main__":
