@@ -140,12 +140,12 @@ def test_anthropic_joins_text_blocks_and_skips_nontext(monkeypatch):
 def test_auto_does_not_hide_programming_errors_as_missing_backend(monkeypatch):
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
-    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.setenv("OPENAI_API_KEY", "fake")
 
     def raise_unexpected(*args, **kwargs):
         raise TypeError("Unexpected programming error")
 
-    monkeypatch.setattr(generator, "generate_ollama", raise_unexpected)
+    monkeypatch.setattr(generator, "generate_openai", raise_unexpected)
     with pytest.raises(TypeError, match="Unexpected programming error"):
         generator.generate(PROFILE, "story", "Topic", backend="auto")
 
@@ -248,19 +248,37 @@ def test_auto_local_metadata_and_cloud_backwards_compatibility(monkeypatch):
     monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     calls = []
+    cloud_calls = []
+
     def local(*args, **kwargs):
         calls.append(kwargs)
         if kwargs.get("return_metadata"):
             return generator.OllamaGeneration("Draft", "truncated", "length", 100, 64)
         return "Draft"
 
+    def cloud(*args, **kwargs):
+        cloud_calls.append(kwargs)
+        return "Cloud draft"
+
     monkeypatch.setattr(generator, "generate_ollama", local)
-    assert generator.generate(PROFILE, "story", "Topic", backend="auto") == "Draft"
+    monkeypatch.setattr(generator, "generate_openai", cloud)
+
+    with pytest.raises(RuntimeError, match="No configured LLM backend"):
+        generator.generate(PROFILE, "story", "Topic", backend="auto")
+    assert calls == []
+
+    assert generator.generate(PROFILE, "story", "Topic", backend="ollama") == "Draft"
     receipt = generator.generate(
-        PROFILE, "story", "Topic", backend="auto", return_metadata=True
+        PROFILE, "story", "Topic", backend="ollama", return_metadata=True
     )
     assert receipt.completion_status == "truncated"
     assert calls == [{}, {"return_metadata": True}]
+
+    monkeypatch.setenv("OPENAI_API_KEY", "fake")
+    assert generator.generate(
+        PROFILE, "story", "Topic", backend="auto", return_metadata=True
+    ) == "Cloud draft"
+    assert cloud_calls == [{}]
 
 
 def test_ollama_does_not_certify_done_reason_without_true_done_flag():
