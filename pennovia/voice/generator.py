@@ -1,7 +1,8 @@
 """
 Content generator — LLM + VoiceProfile → content in author's voice.
-Supports: OpenAI API, Anthropic Claude, OpenRouter, local Ollama, Codex CLI
+Supports: OpenAI API, Anthropic Claude, OpenRouter, Codex CLI
 """
+import inspect
 import os
 import subprocess
 from dataclasses import dataclass
@@ -10,41 +11,77 @@ from ..content_types.registry import get as get_type
 
 
 @dataclass(frozen=True)
-class OllamaGeneration:
-    """Optional inference receipt; default generation API still returns str."""
-
+class GenerationReceipt:
+    """Provider-neutral generation output with completion metadata."""
     text: str
-    completion_status: str  # complete | truncated | unknown
-    done_reason: str | None
-    prompt_tokens: int | None
-    generated_tokens: int | None
+    completion_status: str = "unknown"  # "complete" | "truncated" | "unknown"
+    finish_reason: str | None = None
+    prompt_tokens: int | None = None
+    generated_tokens: int | None = None
+    backend: str | None = None
 
 
-def _ollama_receipt(payload: dict) -> OllamaGeneration:
-    """Reject invalid content, but never fabricate a model completion receipt."""
-    if not isinstance(payload, dict):
-        raise RuntimeError("Ollama returned an invalid response structure")
-    try:
-        text = _require_draft(payload["message"]["content"], "Ollama")
-    except (KeyError, TypeError) as exc:
-        raise RuntimeError("Ollama returned an invalid response structure") from exc
-    reason = payload.get("done_reason")
-    if not isinstance(reason, str) or reason not in ("stop", "length"):
-        reason = None
-    # Ollama must explicitly finish its nonstreaming response. A claimed
-    # stop reason without done=true is not evidence of a complete draft.
-    status = ({"stop": "complete", "length": "truncated"}.get(reason, "unknown")
-              if payload.get("done") is True else "unknown")
+def _non_negative_int(value) -> int | None:
+    if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+        return value
+    return None
 
-    def token_count(name: str) -> int | None:
-        number = payload.get(name)
-        return number if type(number) is int and number >= 0 else None
 
-    return OllamaGeneration(
-        text=text, completion_status=status, done_reason=reason,
-        prompt_tokens=token_count("prompt_eval_count"),
-        generated_tokens=token_count("eval_count"),
-    )
+def _clean_reason(value) -> str | None:
+    if isinstance(value, str) and value.strip():
+        return value.strip()
+    return None
+
+
+def _normalize_openai_finish_reason(choices, *, native_reason=None) -> tuple[str, str | None]:
+    """Normalize OpenAI/OpenRouter finish reasons; conflicting or malformed -> unknown."""
+    if not isinstance(choices, (list, tuple)) or not choices:
+        return "unknown", None
+
+    def _extract_reason(choice) -> str | None:
+        raw = choice.get("finish_reason") if isinstance(choice, dict) else getattr(choice, "finish_reason", None)
+        return _clean_reason(raw)
+
+    reason = _extract_reason(choices[0])
+    if reason is None:
+        return "unknown", None
+
+    for other in choices[1:]:
+        if _extract_reason(other) != reason:
+            return "unknown", reason
+
+    if native_reason is not None:
+        if not isinstance(native_reason, str):
+            return "unknown", reason
+        cleaned_native = native_reason.strip()
+        if cleaned_native:
+            native_lower = cleaned_native.lower()
+            if native_lower in ("stop", "end_turn", "stop_sequence"):
+                native_status = "complete"
+            elif native_lower in ("length", "max_tokens"):
+                native_status = "truncated"
+            else:
+                native_status = "unknown"
+            if reason == "stop" and native_status != "complete":
+                return "unknown", reason
+            if reason == "length" and native_status != "truncated":
+                return "unknown", reason
+
+    if reason == "stop":
+        return "complete", reason
+    if reason == "length":
+        return "truncated", reason
+    return "unknown", reason
+
+
+def _normalize_anthropic_stop_reason(response) -> tuple[str, str | None]:
+    """Normalize Anthropic stop_reason; missing or non-terminal -> unknown."""
+    reason = _clean_reason(getattr(response, "stop_reason", None))
+    if reason in ("end_turn", "stop_sequence"):
+        return "complete", reason
+    if reason == "max_tokens":
+        return "truncated", reason
+    return "unknown", reason
 
 
 def _require_draft(content, backend: str) -> str:
@@ -166,7 +203,8 @@ Write the requested content using the trusted structure and rules."""
 
 
 def generate_openai(profile: VoiceProfile, content_type: str, topic: str,
-                    model: str = "gpt-4o", api_key: str = None) -> str:
+                    model: str = "gpt-4o", api_key: str = None,
+                    *, return_metadata: bool = False) -> str | GenerationReceipt:
     try:
         from openai import OpenAI, OpenAIError
     except ImportError as exc:
@@ -191,57 +229,27 @@ def generate_openai(profile: VoiceProfile, content_type: str, topic: str,
     except OpenAIError as exc:
         raise RuntimeError("OpenAI request failed; check credentials, model and service") from exc
     try:
-        content = response.choices[0].message.content
+        choices = response.choices
+        content = choices[0].message.content
     except (AttributeError, IndexError, TypeError) as exc:
         raise RuntimeError("OpenAI returned an invalid response structure") from exc
-    return _require_draft(content, "OpenAI")
+    text = _require_draft(content, "OpenAI")
+    if not return_metadata:
+        return text
+    status, reason = _normalize_openai_finish_reason(choices)
+    usage = getattr(response, "usage", None)
+    return GenerationReceipt(
+        text=text,
+        completion_status=status,
+        finish_reason=reason,
+        prompt_tokens=_non_negative_int(getattr(usage, "prompt_tokens", None)),
+        generated_tokens=_non_negative_int(getattr(usage, "completion_tokens", None)),
+        backend="openai",
+    )
 
 
-def generate_ollama(profile: VoiceProfile, content_type: str, topic: str,
-                    model: str = "llama3", max_tokens: int | None = None,
-                    seed: int | None = None,
-                    return_metadata: bool = False) -> str | OllamaGeneration:
-    try:
-        import requests
-    except ImportError as exc:
-        raise RuntimeError("Ollama support requires: pip install requests") from exc
-
-    if type(return_metadata) is not bool:
-        raise ValueError("Ollama return_metadata must be boolean")
-    system, user = _build_prompt(profile, content_type, topic)
-    payload = {
-        "model": model,
-        "messages": [
-            {"role": "system", "content": system},
-            {"role": "user", "content": user},
-        ],
-        "stream": False,
-    }
-    if max_tokens is not None:
-        if type(max_tokens) is not int or not 64 <= max_tokens <= 8192:
-            raise ValueError("Ollama max_tokens must be an integer from 64 to 8192")
-        payload["options"] = {"num_predict": max_tokens}
-    if seed is not None:
-        if type(seed) is not int or not 0 <= seed <= 2_147_483_647:
-            raise ValueError("Ollama seed must be an integer from 0 to 2147483647")
-        payload.setdefault("options", {})["seed"] = seed
-    try:
-        # Local writing samples must never be forwarded to an ambient HTTP
-        # proxy or authenticated through a user's .netrc configuration.
-        with requests.Session() as session:
-            session.trust_env = False
-            resp = session.post("http://127.0.0.1:11434/api/chat", json=payload, timeout=300)
-            resp.raise_for_status()
-    except requests.RequestException as exc:
-        raise RuntimeError("Ollama request failed; check local service and model") from exc
-    try:
-        result = _ollama_receipt(resp.json())
-    except ValueError as exc:
-        raise RuntimeError("Ollama returned an invalid response structure") from exc
-    return result if return_metadata else result.text
-
-
-def generate_codex(profile: VoiceProfile, content_type: str, topic: str) -> str:
+def generate_codex(profile: VoiceProfile, content_type: str, topic: str,
+                   *, return_metadata: bool = False) -> str | GenerationReceipt:
     system, user = _build_prompt(profile, content_type, topic)
     prompt = f"SYSTEM:\n{system}\n\nUSER:\n{user}\n\nFINAL OUTPUT:"
     # Keep CLI execution non-interactive without disabling the Codex sandbox.
@@ -261,11 +269,20 @@ def generate_codex(profile: VoiceProfile, content_type: str, topic: str) -> str:
     if result.returncode != 0:
         # stderr can include local paths, credentials or prompt fragments.
         raise RuntimeError("Codex CLI failed; inspect its local logs for details")
-    return _require_draft(result.stdout, "Codex CLI")
+    text = _require_draft(result.stdout, "Codex CLI")
+    if not return_metadata:
+        return text
+    return GenerationReceipt(
+        text=text,
+        completion_status="unknown",
+        finish_reason=None,
+        backend="codex",
+    )
 
 
 def generate_anthropic(profile: VoiceProfile, content_type: str, topic: str,
-                       model: str = "claude-sonnet-4-6", api_key: str = None) -> str:
+                       model: str = "claude-sonnet-4-6", api_key: str = None,
+                       *, return_metadata: bool = False) -> str | GenerationReceipt:
     try:
         import anthropic
     except ImportError as exc:
@@ -295,11 +312,24 @@ def generate_anthropic(profile: VoiceProfile, content_type: str, topic: str,
         )
     except (AttributeError, TypeError) as exc:
         raise RuntimeError("Anthropic returned an invalid response structure") from exc
-    return _require_draft(content, "Anthropic")
+    text = _require_draft(content, "Anthropic")
+    if not return_metadata:
+        return text
+    status, reason = _normalize_anthropic_stop_reason(response)
+    usage = getattr(response, "usage", None)
+    return GenerationReceipt(
+        text=text,
+        completion_status=status,
+        finish_reason=reason,
+        prompt_tokens=_non_negative_int(getattr(usage, "input_tokens", None)),
+        generated_tokens=_non_negative_int(getattr(usage, "output_tokens", None)),
+        backend="anthropic",
+    )
 
 
 def generate_openrouter(profile: VoiceProfile, content_type: str, topic: str,
-                        model: str = "openai/gpt-4o", api_key: str = None) -> str:
+                        model: str = "openai/gpt-4o", api_key: str = None,
+                        *, return_metadata: bool = False) -> str | GenerationReceipt:
     try:
         import requests
     except ImportError as exc:
@@ -328,20 +358,62 @@ def generate_openrouter(profile: VoiceProfile, content_type: str, topic: str,
     except requests.RequestException as exc:
         raise RuntimeError("OpenRouter request failed; check credentials, model and service") from exc
     try:
-        content = resp.json()["choices"][0]["message"]["content"]
+        payload = resp.json()
+        choices = payload["choices"]
+        content = choices[0]["message"]["content"]
     except (ValueError, KeyError, IndexError, TypeError) as exc:
         raise RuntimeError("OpenRouter returned an invalid response structure") from exc
-    return _require_draft(content, "OpenRouter")
+    text = _require_draft(content, "OpenRouter")
+    if not return_metadata:
+        return text
+    native_reason = choices[0].get("native_finish_reason") if isinstance(choices[0], dict) else None
+    status, reason = _normalize_openai_finish_reason(choices, native_reason=native_reason)
+    usage = payload.get("usage") if isinstance(payload, dict) else None
+    usage = usage if isinstance(usage, dict) else {}
+    return GenerationReceipt(
+        text=text,
+        completion_status=status,
+        finish_reason=reason,
+        prompt_tokens=_non_negative_int(usage.get("prompt_tokens")),
+        generated_tokens=_non_negative_int(usage.get("completion_tokens")),
+        backend="openrouter",
+    )
+
+
+def _supports_return_metadata(fn) -> bool:
+    try:
+        sig = inspect.signature(fn)
+    except (TypeError, ValueError):
+        return False
+    for param in sig.parameters.values():
+        if param.name == "return_metadata" or param.kind == inspect.Parameter.VAR_KEYWORD:
+            return True
+    return False
+
+
+def _invoke_provider(fn, resolved_backend: str, profile: VoiceProfile,
+                     content_type: str, topic: str,
+                     return_metadata: bool, **kwargs) -> str | GenerationReceipt:
+    if not return_metadata:
+        result = fn(profile, content_type, topic, **kwargs)
+        return result.text if isinstance(result, GenerationReceipt) else result
+    if _supports_return_metadata(fn):
+        result = fn(profile, content_type, topic, return_metadata=True, **kwargs)
+    else:
+        result = fn(profile, content_type, topic, **kwargs)
+    if isinstance(result, GenerationReceipt):
+        return result
+    return GenerationReceipt(text=result, completion_status="unknown", backend=resolved_backend)
 
 
 def generate(profile: VoiceProfile, content_type: str, topic: str,
              backend: str = "auto", return_metadata: bool = False,
              *, fact_packet: dict | str | None = None,
-             **kwargs) -> str | OllamaGeneration:
+             **kwargs) -> str | GenerationReceipt:
     """
-    backend: "auto" | "openai" | "anthropic" | "openrouter" | "ollama" | "codex"
-    "auto" chooses one configured provider in priority order:
-    anthropic → openrouter → openai → ollama. Never retry with another
+    backend: "auto" | "openai" | "anthropic" | "openrouter" | "codex"
+    "auto" chooses one configured cloud provider in priority order:
+    anthropic → openrouter → openai. Never retry with another
     provider after a failure; implicit cross-provider transfer is unsafe.
     """
     if fact_packet is not None:
@@ -350,34 +422,43 @@ def generate(profile: VoiceProfile, content_type: str, topic: str,
         topic = topic + packet.prompt_context()
     if backend == "auto":
         if os.environ.get("ANTHROPIC_API_KEY"):
-            return generate_anthropic(profile, content_type, topic, **kwargs)
-        if os.environ.get("OPENROUTER_API_KEY"):
-            return generate_openrouter(profile, content_type, topic, **kwargs)
-        if os.environ.get("OPENAI_API_KEY"):
-            return generate_openai(profile, content_type, topic, **kwargs)
-        try:
-            if return_metadata:
-                return generate_ollama(
-                    profile, content_type, topic, return_metadata=True
-                )
-            return generate_ollama(profile, content_type, topic)
-        except RuntimeError as exc:
-            raise RuntimeError(
-                "No usable LLM backend: configure a cloud provider or check local Ollama"
-            ) from exc
-    elif backend == "openai":
-        return generate_openai(profile, content_type, topic, **kwargs)
-    elif backend == "anthropic":
-        return generate_anthropic(profile, content_type, topic, **kwargs)
-    elif backend == "openrouter":
-        return generate_openrouter(profile, content_type, topic, **kwargs)
-    elif backend == "ollama":
-        if return_metadata:
-            return generate_ollama(
-                profile, content_type, topic, return_metadata=True, **kwargs
+            return _invoke_provider(
+                generate_anthropic, "anthropic", profile, content_type, topic,
+                return_metadata, **kwargs,
             )
-        return generate_ollama(profile, content_type, topic, **kwargs)
+        if os.environ.get("OPENROUTER_API_KEY"):
+            return _invoke_provider(
+                generate_openrouter, "openrouter", profile, content_type, topic,
+                return_metadata, **kwargs,
+            )
+        if os.environ.get("OPENAI_API_KEY"):
+            return _invoke_provider(
+                generate_openai, "openai", profile, content_type, topic,
+                return_metadata, **kwargs,
+            )
+        raise RuntimeError(
+            "No configured LLM backend: set ANTHROPIC_API_KEY, OPENROUTER_API_KEY, "
+            "or OPENAI_API_KEY, or specify an explicit backend (e.g. 'codex')"
+        )
+    elif backend == "openai":
+        return _invoke_provider(
+            generate_openai, "openai", profile, content_type, topic,
+            return_metadata, **kwargs,
+        )
+    elif backend == "anthropic":
+        return _invoke_provider(
+            generate_anthropic, "anthropic", profile, content_type, topic,
+            return_metadata, **kwargs,
+        )
+    elif backend == "openrouter":
+        return _invoke_provider(
+            generate_openrouter, "openrouter", profile, content_type, topic,
+            return_metadata, **kwargs,
+        )
     elif backend == "codex":
-        return generate_codex(profile, content_type, topic)
+        return _invoke_provider(
+            generate_codex, "codex", profile, content_type, topic,
+            return_metadata,
+        )
     else:
         raise ValueError(f"Unknown backend: {backend}")

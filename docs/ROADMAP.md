@@ -28,7 +28,7 @@ effect, credentials, new service, release, or license grant follows.
 
 #### Private candidate evaluation
 
-Run this only on an authorized local POSIX machine with Pennovia installed and the exact Ollama tag already available on loopback. Keep the Graphova candidate directory, its manifest, the brief, any fact packet and the new output directory as real (non-symlink) paths outside Git worktrees and CI workspaces. Obtain the manifest SHA-256 from an independently authenticated handoff. Confirm each author's consent for internal refinement and local review, source lineage, and the declared redistribution restriction before using `--attest`. The command checks the pinned manifest, Graphova materializer source records (`source_unit`, matching positive `post_id`, `source_version`, `receipt`, verified provenance, `rights_status` set to `INTERNAL_REFINEMENT_ONLY_NO_REDISTRIBUTION`, `text_sha256`, and `word_count >= 300`), and source bytes without fabricating missing evidence. The operator establishes authorization.
+Run this only on an authorized local POSIX machine with Pennovia installed, using provider-neutral authorized ActoNet consultation (`--prepare-only` + `--ingest-responses` or an authorized `--consult-url` / host transport; no mandatory Ollama dependency). Keep the Graphova candidate directory, its manifest, the brief, any fact packet and the new output directory as real (non-symlink) paths outside Git worktrees and CI workspaces. Obtain the manifest SHA-256 from an independently authenticated handoff. Confirm each author's consent for internal refinement and local review, source lineage, and the declared redistribution restriction before using `--attest`. Outbound consultation requests use only aggregated statistical style descriptors plus the brief/fact leads—never raw private excerpts, `sample_sentences`, `signature_phrases`, author labels, source IDs/URLs, or holdout text. Matched arms use identical `--provider`, `--model`, `--max-tokens` (default `1800`), `--temperature` (default `0.7`), `allow_fallback: false`, and `system_source: "caller"`, with randomized arm order and explicit seed disclosure (`seed_supported: false` when omitted). The command checks the pinned manifest, Graphova materializer source records (`source_unit`, matching positive `post_id`, `source_version`, `receipt`, verified provenance, `rights_status` set to `INTERNAL_REFINEMENT_ONLY_NO_REDISTRIBUTION`, `text_sha256`, and `word_count >= 300`), and source bytes without fabricating missing evidence. The operator establishes authorization.
 
 **Manifest versions and local-only two-axis provenance adapter:**
 - `graphova.private_voice_candidate_manifest.v1` requires a single positive `provenance_status` string and continues to reject ambiguous legacy literals such as `CURRENT_WP_VERSION_HISTORICAL_ORIGINAL_UNVERIFIED`.
@@ -54,7 +54,16 @@ python -m validation.paired_voice private-local \
   --manifest /private/path/candidate-manifest.json \
   --manifest-sha256 "$AUTHENTICATED_MANIFEST_SHA256" \
   --brief /private/path/turkish-brief.txt \
-  --model 'qwen2.5:1.5b' \
+  --provider groq \
+  --model 'openai/gpt-oss-120b' \
+  --prepare-only \
+  --output /private/path/prepared-run \
+  --attest
+
+python -m validation.paired_voice private-local \
+  --prepared-dir /private/path/prepared-run \
+  --ingest-responses /private/path/gateway-responses.json \
+  --responses-sha256 "$AUTHENTICATED_RESPONSES_SHA256" \
   --output /private/path/new-review-run \
   --attest
 ```
@@ -69,7 +78,14 @@ Offline regression command with synthetic inputs only:
 python -m pytest -q tests/test_private_paired_voice.py tests/test_paired_voice.py tests/test_prompt_fidelity.py tests/test_fact_packet.py tests/test_first_person_consistency.py
 ```
 
-The edit protocol allows static review only. Tests, authenticated private execution and independent review remain unverified. This trial design provides no quality or authorship finding by itself.
+The trial design provides no quality or authorship finding by itself.
+
+#### PR #87 continuation — 2027-01-01
+
+- Existing private corpus remains the source of truth; do not regenerate, clone its ownership, or expose its text to CI.
+- First migration operation `op_20261231T061359Z_9c8a6f20ce2d4e76` was held. `op_20261231T232436Z_cfddaaaff46440c9` produced no diff. `op_20261231T232739Z_6fc5875b5d8f4c35` added provider-neutral completion metadata at `329764f545b08124f3eea45fe60c29e5bf6f20a7`; CI run 53055742197 measured 502 passed, one stale assertion failed and two skipped (Python 3.11, 86.69% coverage).
+- This continuation addresses that assertion and the existing release-receipt and transport contracts. Verify the resulting exact head before acceptance; no actual private model or quality result is claimed.
+- Next large work: use existing manifest/proof and membership/hierarchy to audit corpus completeness, near-duplicate leakage, per-profile coverage, source dominance and style-evidence parity. Preserve six main personas and four specialist modes; compare neutral vs independent vs hierarchical conditions using held-out references and real provider receipts. Optimize with measured evidence, not corpus volume or fabricated scores.
 
 ### Voice Audit and Revision
 

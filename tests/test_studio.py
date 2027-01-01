@@ -273,7 +273,7 @@ def test_invalid_profile_and_unsupported_export_are_rejected():
 
 
 @pytest.mark.parametrize("key,value", [
-    ("backend", []), ("backend", {"name": "ollama"}),
+    ("backend", []), ("backend", {"name": "openai"}),
     ("content_type", []), ("content_type", {"name": "travel_guide"}),
 ])
 def test_invalid_generation_options_return_400_not_server_error(key, value):
@@ -283,7 +283,7 @@ def test_invalid_generation_options_return_400_not_server_error(key, value):
         })[1]["profile"]
         payload = {
             "profile": profile, "topic": "An ordinary destination",
-            "content_type": "travel_guide", "backend": "ollama",
+            "content_type": "travel_guide", "backend": "openai",
         }
         payload[key] = value
         status, result = post_json(local, "/api/generate", payload)

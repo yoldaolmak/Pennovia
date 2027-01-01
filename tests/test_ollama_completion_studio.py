@@ -1,4 +1,4 @@
-"""Ollama completion uncertainty must survive Studio generation and review."""
+"""Generation completion uncertainty must survive Studio generation and review."""
 import pytest
 
 from pennovia.studio import server
@@ -28,15 +28,16 @@ def test_studio_generation_receipt_never_approves_known_incomplete_drafts(
 
     def fake_generate(*args, **kwargs):
         assert kwargs["return_metadata"] is True
-        assert kwargs["backend"] == "ollama"
-        return generator.OllamaGeneration(
+        assert kwargs["backend"] == "openrouter"
+        return generator.GenerationReceipt(
             draft, status, reason, prompt_tokens=300, generated_tokens=640,
+            backend="openrouter",
         )
 
     monkeypatch.setattr(generator, "generate", fake_generate)
     out = server._generate_request({
         "topic": "Fictional scene", "content_type": "story",
-        "backend": "ollama", "model": "",
+        "backend": "openrouter", "model": "",
     }, PROFILE)
     assert out["draft"] == draft
     assert out["generation"]["completion_status"] == status
@@ -49,9 +50,8 @@ def test_studio_generation_receipt_never_approves_known_incomplete_drafts(
         assert "generation_completion_unknown" not in out["review"]["issues"]
 
 
-def test_studio_mocked_non_ollama_provider_preserves_existing_text_contract(monkeypatch):
+def test_studio_mocked_string_provider_preserves_existing_text_contract(monkeypatch):
     def fake_generate(*args, **kwargs):
-        assert "return_metadata" not in kwargs
         return "A short editable draft."
 
     monkeypatch.setattr(generator, "generate", fake_generate)
@@ -61,3 +61,25 @@ def test_studio_mocked_non_ollama_provider_preserves_existing_text_contract(monk
     }, PROFILE)
     assert out["draft"] == "A short editable draft."
     assert "generation" not in out
+
+
+def test_studio_codex_receipt_marks_unknown_completion(monkeypatch):
+    draft = ("The traveler crossed the square and saw the morning light. "
+             "This was an ordinary fictional day in an unnamed town. ") * 22
+
+    def fake_generate(*args, **kwargs):
+        assert kwargs["return_metadata"] is True
+        assert kwargs["backend"] == "codex"
+        return generator.GenerationReceipt(
+            draft, "unknown", None, backend="codex",
+        )
+
+    monkeypatch.setattr(generator, "generate", fake_generate)
+    out = server._generate_request({
+        "topic": "Fictional scene", "content_type": "story",
+        "backend": "codex", "model": "",
+    }, PROFILE)
+    assert out["draft"] == draft
+    assert out["generation"]["completion_status"] == "unknown"
+    assert not out["review"]["passed"]
+    assert "generation_completion_unknown" in out["review"]["issues"]

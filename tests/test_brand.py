@@ -33,7 +33,7 @@ def test_demo_topic_matches_bundled_mock_text():
     root = Path(__file__).resolve().parents[1]
     demo = (root / "pennovia/demo/__main__.py").read_text(encoding="utf-8")
     assert 'topic = "Istanbul, Turkey"' in demo
-    assert 'explicit_local_backend = backend in ("ollama", "codex")' in demo
+    assert 'explicit_local_backend = backend == "codex"' in demo
 
 
 def test_cli_honors_named_backend_environment_variable():

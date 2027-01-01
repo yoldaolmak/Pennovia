@@ -15,7 +15,7 @@ Studio opens at **http://127.0.0.1:8765**. Use `--port 8766` to change the port 
 
 In Studio: **Sources → Profile → Draft → Review → Export**. Add HTTPS article links, pasted writing or TXT/HTML/PDF files; each sample needs at least 51 words. Studio accepts up to 20 samples, files up to 4 MB each. Save or import a profile as JSON. Edit drafts and run *Review edited draft* to refresh style scores.
 
-Studio initially selects **Ollama**. Choose a configured provider before generating. It does not fall back to mock content. Changing samples, author or language invalidates the old profile and review; the draft text is preserved. Inputs are locked during active requests to prevent stale results. Importing a saved profile clears the current unsent sample list, not the draft. Browser state is temporary: download your work before reloading the page.
+Studio initially selects **OpenAI**. Choose a configured provider before generating. It does not fall back to mock content. Changing samples, author or language invalidates the old profile and review; the draft text is preserved. Inputs are locked during active requests to prevent stale results. Importing a saved profile clears the current unsent sample list, not the draft. Browser state is temporary: download your work before reloading the page.
 
 ## CLI examples
 
@@ -27,7 +27,7 @@ pennovia analyze --url "https://example.org/article" --out voice.json
 pennovia analyze --text - --out voice.json  # paste; Ctrl+D to finish
 
 pennovia generate --profile voice.json --type travel_guide \
-  --topic "Lisbon" --backend ollama --out draft.txt
+  --topic "Lisbon" --backend openai --out draft.txt
 
 pennovia export --input draft.txt --title "Lisbon" \
   --format html,txt --dest downloads
@@ -43,13 +43,12 @@ Pennovia **does not load** `.env` files automatically. Export credentials in you
 
 | Backend | Setup |
 | --- | --- |
-| Ollama | Run local Ollama; model defaults to `llama3` |
 | OpenAI | Install `.[llm]`; set `OPENAI_API_KEY` |
 | Anthropic | Install `.[llm]`; set `ANTHROPIC_API_KEY` |
 | OpenRouter | Set `OPENROUTER_API_KEY` |
 | Codex CLI | Install and authenticate Codex separately |
 
-Cloud backends send prompts, including selected source sentences, to the provider. CLI `--backend auto` selects Anthropic → OpenRouter → OpenAI → Ollama based on credentials; it may send writing to a cloud service. Studio requires an explicit provider selection. CLI `auto` selects one provider; if it fails, Pennovia does **not** silently retry with another provider.
+Cloud backends send prompts, including selected source sentences, to the provider. CLI `--backend auto` selects Anthropic → OpenRouter → OpenAI based on configured credentials. Studio requires an explicit provider selection. CLI `auto` selects one provider; if it fails, Pennovia does **not** silently retry with another provider.
 
 Example:
 

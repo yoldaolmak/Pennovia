@@ -135,7 +135,7 @@ def test_cli_facts_file_propagates_to_generation_without_leaking_source_text(
     monkeypatch.setattr(sys, "argv", [
         "pennovia", "generate", "--profile", str(voice_path),
         "--type", "travel_guide", "--topic", "Fictional port",
-        "--backend", "ollama", "--facts-file", str(facts_path),
+        "--backend", "openai", "--facts-file", str(facts_path),
         "--out", str(out),
     ])
     cli.main()
@@ -227,7 +227,7 @@ def test_cli_verify_facts_refuses_model_call_when_excerpt_not_matched(
     )
     monkeypatch.setattr(sys, "argv", [
         "pennovia", "generate", "--profile", str(path), "--topic", "A port",
-        "--backend", "ollama", "--facts-file", str(facts),
+        "--backend", "openai", "--facts-file", str(facts),
         "--verify-facts", "--out", str(tmp_path / "draft.txt"),
     ])
     with pytest.raises(SystemExit) as exc:

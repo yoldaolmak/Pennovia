@@ -74,21 +74,30 @@ Language detection covers **Turkish and English**. Ambiguous samples return `aut
 ## voice.generator
 
 ```python
-from pennovia.voice.generator import generate
+from pennovia.voice.generator import GenerationReceipt, generate
 
 content: str = generate(
     profile,
     content_type="travel_blog",  # travel_guide, magazine, news, story, column
     topic="A weekend in Lisbon",
-    backend="ollama",            # or openai, anthropic, openrouter, codex, auto
-    # model="llama3",            # optional: match the chosen provider
-    # max_tokens=640,          # optional Ollama-only bound (64–8192)
+    backend="openai",            # or anthropic, openrouter, codex, auto
+    # model="gpt-4o",            # optional: match the chosen provider
 )
+
+receipt: GenerationReceipt = generate(
+    profile,
+    content_type="travel_blog",
+    topic="A weekend in Lisbon",
+    backend="openai",
+    return_metadata=True,
+)
+# receipt.text, receipt.completion_status ("complete" | "truncated" | "unknown"),
+# receipt.finish_reason, receipt.prompt_tokens, receipt.generated_tokens, receipt.backend
 ```
 
-A local Ollama call can also accept an optional bounded integer `seed` (0–2147483647) for controlled reproducible sampling; omitting it preserves provider defaults. For a local Ollama backend, `generate(..., return_metadata=True)` optionally returns an `OllamaGeneration` object with `text`, `completion_status` (`complete`, `truncated`, or `unknown`), `done_reason` and validated `prompt_tokens`/`generated_tokens` counts. Without this argument, the public API still returns `str`. Other backends continue to return text and must not be treated as carrying an Ollama receipt. A `length` completion reason indicates a draft stopped at a token budget, **not** a finished article; only an explicit nonstreaming `done: true` plus recognized `stop` can confirm completion. Missing, inconsistent, or invalid provider metadata becomes `unknown` rather than fabricated success. The CLI and Studio preserve editable output and surface this uncertainty explicitly.
+`auto` selects Anthropic → OpenRouter → OpenAI based on configured credentials. CLI supports `PENNOVIA_BACKEND`; Studio defaults to OpenAI. A `model` override must match the provider; Codex CLI does not accept one.
 
-`auto` selects Anthropic → OpenRouter → OpenAI → Ollama based on configured credentials. CLI supports `PENNOVIA_BACKEND`; Studio defaults to local Ollama. A `model` override must match the provider; Codex CLI does not accept one. `max_tokens` is an optional Python API override for local Ollama only; omitted values preserve existing model defaults. It is used by controlled comparisons to give each arm the same finite decoding budget.
+`generate()` returns `str` by default. Passing `return_metadata=True` returns a provider-neutral `GenerationReceipt` normalizing real finish reasons from OpenAI (`stop` → `complete`, `length` → `truncated`), OpenRouter (`stop`/`length`, checking `native_finish_reason` for conflicts), and Anthropic (`end_turn`/`stop_sequence` → `complete`, `max_tokens` → `truncated`); missing, malformed, or conflicting reasons and Codex CLI responses remain `unknown`. CLI and Studio warn on `truncated`/`unknown` receipts, and `pennovia run --dest wordpress --publish` blocks direct publication unless completion is `complete` (local export and WordPress drafts remain available for editing).
 
 ## Explicit factual-source evidence (optional)
 
@@ -109,7 +118,7 @@ facts = {
 }
 packet = FactPacket.from_data(facts)
 draft = generate(profile, "travel_guide", "Describe the fictional port",
-                 backend="ollama", fact_packet=facts)
+                 backend="openai", fact_packet=facts)
 reference_review = packet.review_references(draft)
 # supplied / cited_ids / uncited_ids / unknown_ids
 # fact_accuracy_verified and live_source_verified are False.
@@ -184,7 +193,7 @@ This is an *outcome verification capability*, **not evidence that a remote envir
 
 ### One-command direct WordPress publication safety
 
-`pennovia run --dest wordpress --publish` now requests the optional local Ollama completion receipt before attempting the remote write. A known token-budget cutoff or unknown completion, or clear draft-integrity failures (too short, unresolved factual placeholders, wrong output language, severe repetition), block **direct publication before the WordPress request**. A completed result does **not** prove factual accuracy, source evidence, author resemblance, or editorial approval. Use local draft export, check facts and the author's intended voice, then explicitly publish the edited version with `pennovia export --input ... --dest wordpress --publish`. Ordinary local export and WordPress *draft* creation remain available for editing, including incomplete content with an explicit warning. `--publish` has no meaning for non-WordPress destinations and is rejected on the `run` path.
+`pennovia run --dest wordpress --publish` checks clear draft-integrity failures (too short, unresolved factual placeholders, wrong output language, severe repetition) and blocks **direct publication before the WordPress request**. A heuristic pass does **not** prove factual accuracy, source evidence, author resemblance, or editorial approval. Use local draft export, check facts and the author's intended voice, then explicitly publish the edited version with `pennovia export --input ... --dest wordpress --publish`. Ordinary local export and WordPress *draft* creation remain available for editing, including incomplete content with an explicit warning. `--publish` has no meaning for non-WordPress destinations and is rejected on the `run` path.
 
 ### CLI export format contract
 

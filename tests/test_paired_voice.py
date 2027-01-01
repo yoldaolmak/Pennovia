@@ -1,6 +1,4 @@
-"""Offline, deterministic safeguards for the public, paired live-model benchmark."""
-from types import SimpleNamespace
-
+"""Offline, deterministic safeguards for the public, paired benchmark contract."""
 import pytest
 
 from validation import paired_voice as paired
@@ -99,54 +97,6 @@ def test_fixed_source_allowlist_rejects_unapproved_url_without_network(monkeypat
         paired._fixed_source("https://example.org/secret")
 
 
-def test_local_model_selection_requires_exact_installed_tag(monkeypatch):
-    class Inventory:
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *_):
-            return False
-
-        def get(self, url, **kwargs):
-            assert url == paired.OLLAMA + '/api/tags'
-            assert not self.trust_env
-            assert kwargs['allow_redirects'] is False
-            return SimpleNamespace(
-                raise_for_status=lambda: None,
-                json=lambda: {'models': [{'name': 'fixture:large', 'digest': 'a' * 64}]},
-            )
-
-    monkeypatch.setattr(paired.requests, 'Session', Inventory)
-    assert paired._installed_digest('fixture:large') == 'a' * 64
-    with pytest.raises(RuntimeError, match='absent.*fixture:small'):
-        paired._installed_digest('fixture:small')
-
-
-def test_neutral_model_run_is_local_and_proxy_free(monkeypatch):
-    class MockSession:
-        trust_env = True
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *_):
-            return False
-
-        def post(self, url, **kwargs):
-            assert not self.trust_env
-            assert url == "http://127.0.0.1:11434/api/chat"
-            assert kwargs["json"]["model"] == paired.MODEL
-            assert kwargs["json"]["stream"] is False
-            assert kwargs["json"]["options"] == {"num_predict": paired.MAX_TOKENS}
-            return SimpleNamespace(
-                raise_for_status=lambda: None,
-                json=lambda: {"message": {"content": "A complete neutral draft."}},
-            )
-
-    monkeypatch.setattr(paired.requests, "Session", MockSession)
-    assert paired._neutral("An original scene.", "en") == "A complete neutral draft."
-
-
 def test_incomplete_generation_is_ineligible_even_if_style_distance_looks_better():
     heldout = " ".join(
         f"The {chr(97 + i)} traveler considered {chr(97 + i)} options "
@@ -166,53 +116,11 @@ def test_incomplete_generation_is_ineligible_even_if_style_distance_looks_better
     assert result["styled_better_on_descriptive_distance"] is None
 
 
-def test_neutral_optional_receipt_exposes_model_length_cutoff(monkeypatch):
-    class Session:
-        def __enter__(self):
-            return self
+def test_public_paired_voice_requires_source_only_without_local_ollama(monkeypatch, tmp_path):
+    import sys
 
-        def __exit__(self, *_):
-            return False
-
-        def post(self, url, **kwargs):
-            assert not self.trust_env
-            return SimpleNamespace(
-                raise_for_status=lambda: None,
-                json=lambda: {
-                    "message": {"content": "A usable but unfinished text"},
-                    "done": True,
-                    "done_reason": "length",
-                    "eval_count": paired.MAX_TOKENS,
-                },
-            )
-
-    monkeypatch.setattr(paired.requests, "Session", Session)
-    receipt = paired._neutral("A fictional scene.", "en", return_metadata=True)
-    assert receipt.text == "A usable but unfinished text"
-    assert receipt.completion_status == "truncated"
-    assert receipt.generated_tokens == paired.MAX_TOKENS
-    assert paired._neutral("A fictional scene.", "en") == receipt.text
-
-    # Paired model comparisons must use a shared, explicit seed.
-    def seeded_session():
-        class Session:
-            def __enter__(self):
-                return self
-
-            def __exit__(self, *_):
-                return False
-
-            def post(self, url, **kwargs):
-                assert kwargs["json"]["options"] == {
-                    "num_predict": paired.MAX_TOKENS, "seed": 315
-                }
-                return SimpleNamespace(
-                    raise_for_status=lambda: None,
-                    json=lambda: {"message": {"content": "Seeded output."},
-                                  "done": True, "done_reason": "stop"},
-                )
-        return Session()
-
-    monkeypatch.setattr(paired.requests, "Session", seeded_session)
-    assert paired._neutral("A scene.", "en", seed=315) == "Seeded output."
+    monkeypatch.setattr(sys, "argv", ["paired_voice.py", "--output", str(tmp_path)])
+    with pytest.raises(SystemExit) as exc:
+        paired.main()
+    assert exc.value.code == 2
 
