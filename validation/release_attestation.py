@@ -93,6 +93,27 @@ def make_receipt(evidence_bytes, commit, public_evidence):
     return raw
 
 
+def check_origin(public_evidence, gateway_answers):
+    """Match the public drafts to the answers the operator saved from the gateway.
+
+    A receipt ID cannot be looked up from here, so the operator's own saved
+    answers decide, never the file that a contributor may have written.
+    """
+    saved = json.loads(gateway_answers, object_pairs_hook=_unique_object)
+    if not isinstance(saved, list) or not all(isinstance(answer, dict) for answer in saved):
+        raise ValueError("Expected the saved gateway answers as a JSON list")
+    by_receipt = {answer.get("receipt_id"): answer for answer in saved}
+    responses = _read_json(public_evidence).get("responses")
+    if not isinstance(responses, list) or not responses:
+        raise ValueError("The public evidence holds no responses")
+    for response in responses:
+        answer = by_receipt.get(response.get("receipt_id")) if isinstance(response, dict) else None
+        fields = ("provider", "model", "text", "response_sha256", "effective_context_sha256",
+                  "provider_completion_status")
+        if answer is None or any(field not in answer or answer[field] != response.get(field) for field in fields):
+            raise ValueError("A public draft is not among the operator's saved gateway answers")
+
+
 def verify_receipt(raw, pinned_sha256, commit, public_evidence):
     """Check the existing real-model gate; do not mistake it for quality acceptance."""
     if not raw or not hmac.compare_digest(hashlib.sha256(raw).hexdigest(),
@@ -133,7 +154,7 @@ def verify_receipt(raw, pinned_sha256, commit, public_evidence):
     return receipt
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser()
     sub = parser.add_subparsers(dest="command", required=True)
     prepare = sub.add_parser("prepare")
@@ -141,12 +162,15 @@ def main():
     prepare.add_argument("--commit", required=True)
     prepare.add_argument("--output", type=Path, required=True)
     prepare.add_argument("--public-evidence", type=Path, required=True)
+    prepare.add_argument("--public-answers", type=Path, required=True,
+                         help="The operator's own saved gateway answers for the public drafts")
     verify = sub.add_parser("verify")
     verify.add_argument("--commit", required=True)
     verify.add_argument("--public-evidence", type=Path, required=True)
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     try:
         if args.command == "prepare":
+            check_origin(args.public_evidence.read_bytes(), args.public_answers.read_bytes())
             raw = make_receipt(args.evidence.read_bytes(), args.commit, args.public_evidence.read_bytes())
             with args.output.open("xb") as out:
                 out.write(raw)

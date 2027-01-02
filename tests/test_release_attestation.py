@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from validation.release_attestation import make_receipt, verify_receipt
+from validation.release_attestation import check_origin, main, make_receipt, verify_receipt
 
 COMMIT = "a" * 40
 PUBLIC = b"public drafts"
@@ -87,3 +87,31 @@ def test_public_drafts_changed_after_the_pin_are_refused():
     raw = make_receipt(_sample(), COMMIT, PUBLIC)
     with pytest.raises(ValueError, match="did not pin these public drafts"):
         verify_receipt(raw, _pin(raw), COMMIT, PUBLIC + b" rewritten")
+
+
+def _answer(receipt, text):
+    return {"receipt_id": receipt, "provider": "test", "model": "test-model", "text": text,
+            "response_sha256": _pin(text.encode()), "effective_context_sha256": "f" * 64,
+            "provider_completion_status": "STOP"}
+
+
+def test_only_drafts_from_the_operators_saved_answers_can_be_pinned(tmp_path, capsys):
+    saved = [_answer("r1", "First draft."), _answer("r2", "Second draft."), _answer("r3", "Not used.")]
+    public = {"responses": [{**answer, "request_id": "x"} for answer in saved[:2]]}
+    files = {"evidence": _sample(), "public": json.dumps(public).encode(), "answers": json.dumps(saved).encode()}
+    for name, raw in files.items():
+        (tmp_path / name).write_bytes(raw)
+    arguments = ["prepare", "--evidence", str(tmp_path / "evidence"), "--commit", COMMIT,
+                 "--public-evidence", str(tmp_path / "public"), "--public-answers", str(tmp_path / "answers")]
+    assert main([*arguments, "--output", str(tmp_path / "receipt")]) == 0
+    raw = (tmp_path / "receipt").read_bytes()
+    assert verify_receipt(raw, capsys.readouterr().out.strip(), COMMIT, files["public"])
+
+    invented = {"responses": [*public["responses"], _answer("r9", "Written by hand.")]}
+    rewritten = {"responses": [{**public["responses"][0], "text": "Written by hand."}]}
+    for forged in (invented, rewritten, {"responses": []}, {"responses": [None]}):
+        with pytest.raises(ValueError):
+            check_origin(json.dumps(forged).encode(), files["answers"])
+    (tmp_path / "public").write_bytes(json.dumps(invented).encode())
+    assert main([*arguments, "--output", str(tmp_path / "forged")]) == 1
+    assert not (tmp_path / "forged").exists()

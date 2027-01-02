@@ -126,6 +126,18 @@ def test_release_job_checks_the_evidence_before_it_builds():
     assert job.index("validation.release_attestation verify --commit") < job.index("python -m build")
 
 
+def test_pdf_may_only_wrap_an_overlong_word_at_a_line_end():
+    long = "https://example.org/" + "a" * 160
+    def same(found, expected, may_wrap=True):
+        return release._same_words(found, expected, may_wrap=may_wrap)
+
+    assert same(f"See\n{long[:90]}\n{long[90:]} for\nmore.", f"See {long} for more.")
+    assert not same(f"See {long[:90]} {long[90:]} for more.", f"See {long} for more.")
+    assert not same(f"See {long[:90]}\n{long[90:]} for more.", f"See {long} for more.", may_wrap=False)
+    for broken in ("them ar k et", "the mar\nket", "themarket", "the", "the market again", ""):
+        assert not same(broken, "the market")
+
+
 def test_long_word_may_wrap_in_pdf(tmp_path):
     release.verify_exports({"link": "See https://example.org/" + "a" * 160 + " for more."}, tmp_path)
 

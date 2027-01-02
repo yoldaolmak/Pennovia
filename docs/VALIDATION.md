@@ -21,6 +21,7 @@ python -m validation.release_attestation prepare \
   --evidence /private/existing-run/evidence.json \
   --commit <exact-candidate-commit> \
   --public-evidence release/live-model-evidence.json \
+  --public-answers /private/saved-gateway-answers.json \
   --output /private/new-redacted-receipt.json
 ```
 
@@ -40,7 +41,7 @@ python -m validation.release_evidence verify \
 
 `verify` runs in the release job before anything is built. It downloads the named source, rebuilds every prompt with the code being released and refuses evidence from other prompts, another version, another source text, a fallback, a provider that ignored a requested setting, or a reused receipt. Each draft must match its digest, be complete, in the right language and comparable in length. It then writes TXT, HTML and PDF with the product's own exporters and reads each file back word for word.
 
-Limits: a receipt ID names a record held by the model gateway, which CI cannot query, so the origin of a draft rests on that record. The operator's receipt above stays required and pins the exact bytes of these drafts, so a change to the file alone cannot open a release. Passing does not show narrative quality. No private text, draft or receipt is part of this evidence.
+Limits: a receipt ID names a record held by the model gateway, which CI cannot query, so the origin of a draft rests on that record. The operator's receipt above stays required and pins the exact bytes of these drafts, so a change to the file alone cannot open a release. `prepare` accepts only drafts that match the answers the operator saved from the gateway, so a draft that somebody else wrote cannot be pinned by mistake. Passing does not show narrative quality. No private text, draft or receipt is part of this evidence.
 
 The run of 2 January 2027 (`openai/gpt-oss-120b`, 4 calls) gave four complete drafts of 198 to 216 words. On the uncalibrated distance to the held-out chapter, the neutral draft was closer in **both** pairs (0.300 against 0.428, and 0.346 against 0.555). It shows that the pipeline works, **not** that guidance brings a draft closer to the author.
 

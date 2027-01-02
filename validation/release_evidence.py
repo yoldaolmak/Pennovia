@@ -105,24 +105,28 @@ def verify_evidence(evidence, book, source_sha256):
 
 
 def _same_words(found, expected, *, may_wrap):
-    rest = iter(found)
-    for word in expected:
-        part = next(rest, "")
-        while may_wrap and len(word) > LONG_WORD and part != word and word.startswith(part):
-            more = next(rest, "")
-            if not more:
-                return False
-            part += more
+    """Compare word by word; a line break inside an over-long word is allowed."""
+    pieces = re.split(r"(\s+)", found.strip())
+    words, gaps = pieces[::2], pieces[1::2] + [""]
+    at = 0
+    for word in expected.split():
+        if at >= len(words):
+            return False
+        part = words[at]
+        while may_wrap and len(word) > LONG_WORD and part != word and gaps[at] == "\n":
+            at += 1
+            part += words[at]
         if part != word:
             return False
-    return next(rest, None) is None
+        at += 1
+    return at == len(words)
 
 
 def verify_exports(drafts, output):
     """Write each draft with the product's exporters and read every file back.
 
     Only the white space between words may differ. A PDF line may also break
-    inside a word too long for it; no other word may be split or joined.
+    inside a word too long for it; nothing else may be split or joined.
     """
     for name, text in drafts.items():
         for fmt in ("txt", "html", "pdf"):
@@ -135,7 +139,7 @@ def verify_exports(drafts, output):
             expected = text if fmt == "txt" else f"{name}\n\n{text}"
             if fmt == "pdf":
                 expected = expected.translate(_PDF_EQUIVALENTS)
-            if not _same_words(found.split(), expected.split(), may_wrap=fmt == "pdf"):
+            if not _same_words(found, expected, may_wrap=fmt == "pdf"):
                 raise ValueError(f"The {fmt} export of {name} does not hold the complete draft")
 
 
