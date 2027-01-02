@@ -1587,10 +1587,56 @@ def _load_gateway_responses(responses_path: Path, expected_sha256: str) -> dict[
     return by_id
 
 
+def _reconcile(prepared_dir, responses_path, responses_sha256):
+    """Inspect a trusted local plan and pinned partial replies without issuing requests."""
+    _, _, plan = _load_prepared_bundle(prepared_dir)
+    replies = _load_gateway_responses(responses_path, responses_sha256)
+    requests_by_id = {}
+    for request in plan:
+        if not isinstance(request, dict):
+            raise Hold("Invalid prepared request")
+        identifier = request.get("request_id")
+        if not isinstance(identifier, str) or not identifier.strip() or identifier in requests_by_id:
+            raise Hold("Missing or duplicate prepared request ID")
+        requests_by_id[identifier] = request
+    if replies.keys() - requests_by_id.keys():
+        raise Hold("Unexpected response request ID")
+
+    statuses = {}
+    receipts = set()
+    for identifier, request in requests_by_id.items():
+        if identifier not in replies:
+            statuses[identifier] = "absent_issuance_unknown"
+            continue
+        statuses[identifier] = "present_invalid_or_incomplete"
+        try:
+            result = _validate_consult_response(request, replies[identifier])
+        except (Hold, UnicodeError):
+            continue
+        if result.receipt_id in receipts:
+            raise Hold("Duplicate validated receipt ID")
+        receipts.add(result.receipt_id)
+        if result.completion_status == "complete":
+            statuses[identifier] = "verified_complete"
+    return statuses
+
+
 def _trial(args, output, *, transport=None):
     _require_private_session()
     if not args.attest:
         raise Hold("Operator must attest to authenticated provenance and author consent")
+
+    if args.reconcile_responses is not None:
+        if args.prepare_only or args.ingest_responses is not None or args.consult_url is not None:
+            raise Hold("Reconciliation requires a separate offline invocation")
+        if args.prepared_dir is None or args.responses_sha256 is None:
+            raise Hold("Reconciliation requires --prepared-dir and --responses-sha256")
+        prepared = _private_path(args.prepared_dir)
+        if output == prepared or output in prepared.parents or prepared in output.parents:
+            raise Hold("Reconciliation output must be separate from the prepared bundle")
+        statuses = _reconcile(prepared, args.reconcile_responses, args.responses_sha256)
+        _write(output / "reconciliation.json", statuses)
+        return "reconciled"
 
     if args.ingest_responses is not None:
         if args.prepare_only:
@@ -1786,6 +1832,11 @@ def main(argv, *, transport=None):
         help="Path to authenticated native gateway responses JSON to bind and evaluate",
     )
     parser.add_argument(
+        "--reconcile-responses", type=Path,
+        help="Check saved partial replies offline against an operator-authenticated --prepared-dir. "
+             "Requires --responses-sha256. Missing replies leave issuance unknown.",
+    )
+    parser.add_argument(
         "--responses-sha256",
         help="Independently authenticated SHA-256 of the --ingest-responses JSON file",
     )
@@ -1802,7 +1853,9 @@ def main(argv, *, transport=None):
         parser.exit(2, f"HOLD: {exc}\n")
     except (OSError, ValueError, RuntimeError, requests.RequestException):
         parser.exit(2, "HOLD: check private input validity, a fresh output path, and authorized consultation settings\n")
-    if status == "prepared":
+    if status == "reconciled":
+        print("Offline reconciliation completed. Missing replies leave issuance unknown.")
+    elif status == "prepared":
         print("Prepared safe consultation requests. No external model calls were made.")
     else:
         print("Private evaluation completed. Independent review is pending.")
