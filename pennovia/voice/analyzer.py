@@ -202,8 +202,14 @@ def _transition_count(text: str, transition: str) -> int:
 
 
 # All voice metrics use the same language-aware first-person definition.
-# These are explicit personal pronouns, not grammatical inflection detection.
-_FIRST_PERSON_TR = re.compile(r"\b(?:ben|benim|bana|bende|beni)\b", re.I)
+# Turkish usually drops the pronoun and marks the person on the verb
+# ("gittim", "biliyorum", "kalacağım"), so the endings count as well. Endings
+# that nouns share ("yerim", "eğitim") are left out.
+_FIRST_PERSON_TR = re.compile(
+    r"\b(?:ben|benim|bana|bende|beni|benden|bence|kendim|kendimi|kendime)\b"
+    r"|\b(?!(?:adım|yardım|kadim|didim)\b)\w+(?:[fstkçşhp]t|[aeıioöuülmnrvyzğ]d)(?:ım|im|um|üm)\b"
+    r"|\b\w+[aeıiuü]yorum\b"
+    r"|\b\w+(?:mışım|mişim|muşum|müşüm|acağım|eceğim|malıyım|meliyim)\b", re.I)
 _FIRST_PERSON_EN = re.compile(r"\b(?:i|i'm|i've|i'd|my|me|myself)\b", re.I)
 
 
@@ -282,6 +288,19 @@ def _sample_sentences(documents: list[list[str]]) -> list[str]:
     return samples
 
 
+def _paragraphs(text: str) -> list:
+    """Split at blank lines, or at line ends when a text has only those.
+
+    Lines of a hard-wrapped text rarely end a sentence, so they stay together.
+    """
+    blocks = [block.strip() for block in text.split("\n\n") if block.strip()]
+    if len(blocks) > 1:
+        return blocks
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    ended = sum(line.rstrip("\"'”’»)").endswith((".", "!", "?", "…", ":")) for line in lines)
+    return lines if ended * 2 > len(lines) else blocks
+
+
 def _collect_sentence_structure(texts):
     """Keep sentences grouped by document while measuring paragraph rhythm."""
     all_sentences = []
@@ -290,7 +309,7 @@ def _collect_sentence_structure(texts):
     paragraph_sent_counts = []
 
     for text in texts:
-        paragraphs = [p.strip() for p in text.split("\n\n") if p.strip()]
+        paragraphs = _paragraphs(text)
         document = []
         for para in paragraphs:
             sents = _sentences(para)
