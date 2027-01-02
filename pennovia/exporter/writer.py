@@ -48,12 +48,18 @@ def to_html(content: str, title: str = "") -> str:
     )
 
 
+# Typographic variants without a glyph in the PDF font, and their plain equals.
+_PDF_EQUIVALENTS = str.maketrans({"\u2011": "-", "\u2010": "-", "\u202f": " ", "\u2009": " "})
+
+
 def to_pdf(content: str, title: str = "", output_path: str = None) -> str:
     try:
         from reportlab.lib.pagesizes import A4
         from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer
         from reportlab.lib.styles import getSampleStyleSheet
         from reportlab.lib.units import cm
+        from reportlab.pdfbase import pdfmetrics
+        from reportlab.pdfbase.ttfonts import TTFont
     except ImportError as exc:
         raise RuntimeError("PDF support requires: pip install reportlab") from exc
 
@@ -68,7 +74,14 @@ def to_pdf(content: str, title: str = "", output_path: str = None) -> str:
         doc = SimpleDocTemplate(output_path, pagesize=A4,
                                 leftMargin=2.5*cm, rightMargin=2.5*cm,
                                 topMargin=2.5*cm, bottomMargin=2.5*cm)
+        # The built-in PDF fonts have no Turkish letters (ğ, ş, ı, İ) and print
+        # boxes instead. Vera is embedded from ReportLab's own package.
+        for font in ("Vera", "VeraBd"):
+            pdfmetrics.registerFont(TTFont(font, f"{font}.ttf"))
         styles = getSampleStyleSheet()
+        styles["Title"].fontName = "VeraBd"
+        styles["Normal"].fontName = "Vera"
+        content, title = content.translate(_PDF_EQUIVALENTS), title.translate(_PDF_EQUIVALENTS)
         story = []
         if title:
             story.append(Paragraph(escape(title), styles["Title"]))
