@@ -237,15 +237,10 @@ def evaluate_pair(styled: str, neutral: str, case: Case,
 
 def main() -> None:
     if sys.argv[1:2] == ["private-local"]:
-        try:
-            if __package__:
-                from .private_paired_voice import main as private_main
-            else:
-                from private_paired_voice import main as private_main
-        except ModuleNotFoundError as exc:
-            if exc.name not in ('validation.private_paired_voice', 'private_paired_voice'):
-                raise
-            raise SystemExit('HOLD: private-local requires the private paired evaluation harness') from exc
+        if __package__:
+            from .private_paired_voice import main as private_main
+        else:
+            from private_paired_voice import main as private_main
         private_main(sys.argv[2:])
         return
     parser = argparse.ArgumentParser()
