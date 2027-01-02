@@ -1530,14 +1530,22 @@ def _write(path, value):
         dest.write(value)
 
 
-def _load_prepared_bundle(prepared_dir: Path):
+def _load_prepared_bundle(prepared_dir: Path, *, pins: tuple[str, str] | None = None):
     req_path = _private_path(prepared_dir / "prepared-requests.json")
     state_path = _private_path(prepared_dir / "prepared-state.json")
     if not req_path.is_file() or not state_path.is_file():
         raise Hold("Missing prepared-requests.json or prepared-state.json in --prepared-dir")
+    request_bytes = req_path.read_bytes()
+    state_bytes = state_path.read_bytes()
+    if pins is not None:
+        for raw, expected in zip((request_bytes, state_bytes), pins, strict=True):
+            if not isinstance(expected, str) or not SHA256.fullmatch(expected):
+                raise Hold("Reconciliation requires both prepared file SHA-256 pins")
+            if hashlib.sha256(raw).hexdigest() != expected:
+                raise Hold("Prepared file does not match its authenticated SHA-256")
     try:
-        req_doc = _json(req_path.read_bytes())
-        state = _json(state_path.read_bytes())
+        req_doc = _json(request_bytes)
+        state = _json(state_bytes)
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise Hold("Prepared bundle is not valid UTF-8 JSON") from exc
     if not isinstance(req_doc, dict) or req_doc.get("schema") != PREPARED_REQUESTS_SCHEMA:
@@ -1587,10 +1595,12 @@ def _load_gateway_responses(responses_path: Path, expected_sha256: str) -> dict[
     return by_id
 
 
-def _reconcile(prepared_dir, responses_path, responses_sha256):
-    """Inspect a trusted local plan and pinned partial replies without issuing requests."""
-    _, _, plan = _load_prepared_bundle(prepared_dir)
-    replies = _load_gateway_responses(responses_path, responses_sha256)
+def _reconcile(prepared_dir, responses_path, responses_sha256,
+               prepared_requests_sha256=None, prepared_state_sha256=None):
+    """Check pinned local artifacts offline, including requests without replies."""
+    _, _, plan = _load_prepared_bundle(
+        prepared_dir, pins=(prepared_requests_sha256, prepared_state_sha256),
+    )
     requests_by_id = {}
     for request in plan:
         if not isinstance(request, dict):
@@ -1598,7 +1608,24 @@ def _reconcile(prepared_dir, responses_path, responses_sha256):
         identifier = request.get("request_id")
         if not isinstance(identifier, str) or not identifier.strip() or identifier in requests_by_id:
             raise Hold("Missing or duplicate prepared request ID")
+        for field in ("system", "prompt", "provider", "model"):
+            value = request.get(field)
+            if not isinstance(value, str) or not value.strip() or "\x00" in value:
+                raise Hold("Invalid prepared request field")
+        params = request.get("requested_parameters")
+        if not isinstance(params, dict) or params.get("allow_fallback") is not False:
+            raise Hold("Invalid prepared request parameters")
+        _validate_generation_budget(params.get("max_tokens"), params.get("temperature"), params.get("seed"))
+        if request.get("system_source") != "caller":
+            raise Hold("Invalid prepared system source")
+        try:
+            context = _effective_context_sha256(request["system"], request["prompt"])
+        except UnicodeError as exc:
+            raise Hold("Invalid prepared context encoding") from exc
+        if request.get("effective_context_sha256") != context:
+            raise Hold("Prepared request context digest mismatch")
         requests_by_id[identifier] = request
+    replies = _load_gateway_responses(responses_path, responses_sha256)
     if replies.keys() - requests_by_id.keys():
         raise Hold("Unexpected response request ID")
 
@@ -1634,7 +1661,10 @@ def _trial(args, output, *, transport=None):
         prepared = _private_path(args.prepared_dir)
         if output == prepared or output in prepared.parents or prepared in output.parents:
             raise Hold("Reconciliation output must be separate from the prepared bundle")
-        statuses = _reconcile(prepared, args.reconcile_responses, args.responses_sha256)
+        statuses = _reconcile(
+            prepared, args.reconcile_responses, args.responses_sha256,
+            args.prepared_requests_sha256, args.prepared_state_sha256,
+        )
         _write(output / "reconciliation.json", statuses)
         return "reconciled"
 
@@ -1833,8 +1863,17 @@ def main(argv, *, transport=None):
     )
     parser.add_argument(
         "--reconcile-responses", type=Path,
-        help="Check saved partial replies offline against an operator-authenticated --prepared-dir. "
-             "Requires --responses-sha256. Missing replies leave issuance unknown.",
+        help="Check saved partial replies offline. Requires --responses-sha256 and both prepared "
+             "file pins. Independently authenticate and retain the original byte digests outside "
+             "the bundle at preparation time. Missing replies leave issuance unknown.",
+    )
+    parser.add_argument(
+        "--prepared-requests-sha256",
+        help="For reconciliation, supply the externally retained SHA-256 of original prepared-requests.json bytes",
+    )
+    parser.add_argument(
+        "--prepared-state-sha256",
+        help="For reconciliation, supply the externally retained SHA-256 of original prepared-state.json bytes",
     )
     parser.add_argument(
         "--responses-sha256",
