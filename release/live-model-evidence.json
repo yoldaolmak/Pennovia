@@ -1,0 +1,132 @@
+{
+  "schema": "pennovia.live-model-evidence.v1",
+  "version": "0.2.0",
+  "provider": "groq",
+  "model": "openai/gpt-oss-120b",
+  "max_tokens": 2400,
+  "temperature": 0.7,
+  "source_url": "https://raw.githubusercontent.com/GITenberg/The-Innocents-Abroad_3176/master/3176-0.txt",
+  "source_sha256": "4c57ac3434eb59a86ff1817251b9166398dc6a1f1abfbf119024c52cd14e799c",
+  "responses": [
+    {
+      "request_id": "release-1-guided",
+      "ok": true,
+      "receipt_id": "consult_20270102T130111Z_11c298fc",
+      "provider": "groq",
+      "model": "openai/gpt-oss-120b",
+      "requested_provider": "groq",
+      "requested_model": "openai/gpt-oss-120b",
+      "model_reported": true,
+      "model_match": "exact",
+      "fallback_chain": [
+        "groq"
+      ],
+      "unapplied_parameters": [],
+      "system_source": "caller",
+      "effective_context_sha256": "3f21072de9b59dc4def3a609c8c9b117d15d171fce544494054b3455e985f846",
+      "requested_parameters": {
+        "temperature": 0.7,
+        "max_tokens": 2400,
+        "allow_fallback": false
+      },
+      "provider_completion_status": "STOP",
+      "usage": {
+        "prompt_tokens": 260,
+        "completion_tokens": 1434,
+        "total_tokens": 1694
+      },
+      "text": "Rain hammered the cobblestones. Under the awning of a weathered stall, the traveler lifted his drenched cloak, eyes scanning the bustling market that seemed to pulse with life despite the downpour.  \n\nThe scent of spices lingered. He pressed his back against the wooden counter, feeling the rough grain seep cold moisture into his skin, while merchants shouted over the clatter of overturned crates and the hiss of steam from a nearby kettle.  \n\nRain fell harder. A child darted past, clutching a bright red umbrella that bobbed like a buoyant flag, his laughter cutting through the gloom like a sudden trumpet blast.  \n\nThe traveler considered the distant road, its dark ribbon disappearing into fog. He hesitated.  \n\nEvery droplet that struck his shoulders seemed to whisper doubts, reminding him of the promise of a warm inn beyond the market's edge, yet the allure of fresh produce, exotic fabrics, and the murmur of strangers' conversations tugged at his curiosity. A vendor offered a steaming bowl of lentil soup.  \n\nHe declined politely. Turning toward the slick alley, he tightened his cloak, resolved to test the storm's patience and his own resolve, stepping onto the wet stones with a measured stride that echoed faintly against the market's lingering chorus.",
+      "response_sha256": "6bd1181587659467fc08e79859ce9ded424238adfd896225669317d491832eb3"
+    },
+    {
+      "request_id": "release-1-neutral",
+      "ok": true,
+      "receipt_id": "consult_20270102T130111Z_d3827a56",
+      "provider": "groq",
+      "model": "openai/gpt-oss-120b",
+      "requested_provider": "groq",
+      "requested_model": "openai/gpt-oss-120b",
+      "model_reported": true,
+      "model_match": "exact",
+      "fallback_chain": [
+        "groq"
+      ],
+      "unapplied_parameters": [],
+      "system_source": "caller",
+      "effective_context_sha256": "953b4973fe1ef998d3390dd5213d65c8020c9a9efa8c842c7b2d827b5be3abea",
+      "requested_parameters": {
+        "temperature": 0.7,
+        "max_tokens": 2400,
+        "allow_fallback": false
+      },
+      "provider_completion_status": "STOP",
+      "usage": {
+        "prompt_tokens": 160,
+        "completion_tokens": 342,
+        "total_tokens": 502
+      },
+      "text": "The rain hammered the tin awnings of the market like a thousand impatient drums, and Maya slipped beneath a sagging canopy of faded blue cloth. She shook the water from her coat, droplets scattering onto the cobblestones where merchants had already begun to fold their stalls. The scent of damp figs and spiced tea rose from a half‑covered stall, mingling with the metallic tang of the storm.\n\nA lone vendor, his beard flecked with rain, offered her a cracked ceramic cup. “Warm?” he asked, eyes crinkling behind a rain‑slicked hat. Maya nodded, taking the cup and feeling the steam curl against her chilled cheeks. She watched a child dart between stalls, his shoes splashing in puddles, his laughter a brief flash against the gray.\n\nBeyond the market, the road stretched into a misty horizon, the path she had planned to follow to the coast now blurred by sheets of rain. She could linger, let the market’s cramped shelter become a temporary home, or press on, trusting the storm to pass and the sea to reveal itself. The cup warmed her hands, and with each sip she weighed the pull of unknown horizons against the comfort of the shelter’s cramped, humming world. The decision hung, as fragile as the steam rising from her cup.",
+      "response_sha256": "1589f896e52534895bf5eccdcbd9933e5e4fcea885e107cce957089264ea552f"
+    },
+    {
+      "request_id": "release-2-guided",
+      "ok": true,
+      "receipt_id": "consult_20270102T130111Z_4b81c3f0",
+      "provider": "groq",
+      "model": "openai/gpt-oss-120b",
+      "requested_provider": "groq",
+      "requested_model": "openai/gpt-oss-120b",
+      "model_reported": true,
+      "model_match": "exact",
+      "fallback_chain": [
+        "groq"
+      ],
+      "unapplied_parameters": [],
+      "system_source": "caller",
+      "effective_context_sha256": "2e2e5646ccc1824ef17478909ab397ef08800b18797a6109edb0acb6a970a573",
+      "requested_parameters": {
+        "temperature": 0.7,
+        "max_tokens": 2400,
+        "allow_fallback": false
+      },
+      "provider_completion_status": "STOP",
+      "usage": {
+        "prompt_tokens": 261,
+        "completion_tokens": 1457,
+        "total_tokens": 1718
+      },
+      "text": "The dust rose as the cover opened. Inside, a yellowed page slipped free, its edges frayed, bearing a looping script that seemed both urgent and weary, as if the writer had hesitated before each line. The ink was faded. A name at the top, merely initials—E. L.—offered no clue, yet the heart of the message lingered in a cryptic question that seemed to hover between confession and warning. The paragraph that followed described a garden, a storm, and a promise broken under a silver moon. No date marked it. Yet the writer mentioned a hidden compartment beneath the floorboards of an old cottage, suggesting a secret that might still be waiting, undiscovered, perhaps dangerous. The tone shifted, becoming softer, as if the author feared being heard. A final line lingered. It read simply, “If you find this, remember: the truth is a tide that can both drown and cleanse, depending on how you navigate its currents.” The book fell closed. Outside, rain began to patter against the windowpanes, echoing the uncertainty within the pages, while the borrower, unaware of the letter’s weight, slipped the volume back onto the shelf, leaving the mystery to linger in the quiet library.",
+      "response_sha256": "ac335980fd2b252bda205b61dbdcf4e7fd28bf6655632869115c2dc238d2e572"
+    },
+    {
+      "request_id": "release-2-neutral",
+      "ok": true,
+      "receipt_id": "consult_20270102T130111Z_424d552e",
+      "provider": "groq",
+      "model": "openai/gpt-oss-120b",
+      "requested_provider": "groq",
+      "requested_model": "openai/gpt-oss-120b",
+      "model_reported": true,
+      "model_match": "exact",
+      "fallback_chain": [
+        "groq"
+      ],
+      "unapplied_parameters": [],
+      "system_source": "caller",
+      "effective_context_sha256": "b310976ac807e343dd3dfdba81f82263ed44635639cfb5416d33491849ed77df",
+      "requested_parameters": {
+        "temperature": 0.7,
+        "max_tokens": 2400,
+        "allow_fallback": false
+      },
+      "provider_completion_status": "STOP",
+      "usage": {
+        "prompt_tokens": 161,
+        "completion_tokens": 335,
+        "total_tokens": 496
+      },
+      "text": "The library’s afternoon hush was broken by the soft thud of a paperback sliding onto the desk. Mara lifted the worn cover of *The Sea‑Bound Orchard*—a novel she’d borrowed on a whim from her neighbor’s shelf—and felt a faint, papery edge curl beneath the first chapter. She brushed it aside, half expecting a bookmark, but instead a thin envelope, its vellum browned by time, slipped into her palm.\n\nShe held it up to the light, the ink on the seal faded to a ghostly gray. No name, only a single looping “M.” Inside, the letter was cramped, the script trembling as if written in haste. \n\n> *If you read this, the tide has already turned. The garden will not bloom unless the stone is moved. Look beneath the old oak, where the roots drink the moon’s sigh. I have tried to say it twice, but the wind carries my words away.*\n\nMara’s eyes traced the final line, then lingered on the margin, where a faint smear of ink suggested another sentence—perhaps erased, perhaps never finished. She turned the page, half expecting a clue, but the next paragraph began the novel’s tale of lovers lost at sea. The ambiguity hung between the ink and the empty space, a secret waiting for a tide that might never rise.",
+      "response_sha256": "78afcd573bb2cdd1f452ac5c59d558d22fe46a72981145ff9c9f80a172afa759"
+    }
+  ]
+}

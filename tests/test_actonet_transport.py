@@ -68,3 +68,41 @@ def test_conflicting_completion_never_counts_as_complete(status, reason, expecte
     actual, _ = private._normalize_completion_status({"completion_status": status,
                                                      "finish_reason": reason})
     assert actual == expected
+
+
+def _gateway_answer(**changes):
+    """The field names and values of a live gateway consultation."""
+    text = "A short synthetic answer."
+    request = _request()
+    return request, {
+        "ok": True, "receipt_id": "consult-synthetic", "provider": "test", "model": "test-model",
+        "fallback_chain": ["test"], "model_reported": True, "model_match": "exact",
+        "unapplied_parameters": [], "provider_completion_status": "STOP", "system_source": "caller",
+        "effective_context_sha256": request["effective_context_sha256"],
+        "requested_parameters": {"task_type": "experiment", "response_format": None, "temperature": 0.7,
+                                 "max_tokens": 640, "allow_fallback": False},
+        "text": text, "response_sha256": private._text_sha256(text), **changes,
+    }
+
+
+def test_live_gateway_answer_is_accepted_as_it_is():
+    result = private._validate_consult_response(*_gateway_answer())
+    assert (result.completion_status, result.model_match, result.model_reported) == ("complete", True, "test-model")
+
+
+@pytest.mark.parametrize("changes", [
+    {"model_match": "mismatch"},
+    {"model_match": "unreported", "model_reported": False},
+    {"unapplied_parameters": ["temperature", "max_tokens"]},
+])
+def test_live_gateway_answer_from_other_settings_or_model_is_refused(changes):
+    with pytest.raises(private.Hold):
+        private._validate_consult_response(*_gateway_answer(**changes))
+
+
+@pytest.mark.parametrize(("reported", "expected"), [
+    ("TRUNCATED", "truncated"), ("UNREPORTED", "unknown"), ("FILTERED", "unknown"),
+])
+def test_live_gateway_completion_word_is_read(reported, expected):
+    answer = private._validate_consult_response(*_gateway_answer(provider_completion_status=reported))
+    assert answer.completion_status == expected

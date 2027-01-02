@@ -58,13 +58,13 @@ def select_chapters(book: str) -> dict[str, str]:
     return pieces
 
 
-def _download_source() -> tuple[str, str, str]:
+def _download_source(sources: tuple[str, ...] = (SOURCE, MIRROR)) -> tuple[str, str, str]:
     """Prefer Gutenberg; accept only its independently checked GITenberg mirror.
 
     A transient origin failure must not force the acceptance experiment to
     use an unrelated or synthetic corpus. Record which exact URL served it.
     """
-    for source in (SOURCE, MIRROR):
+    for source in sources:
         try:
             response = requests.get(source, timeout=(10, 45))
             response.raise_for_status()

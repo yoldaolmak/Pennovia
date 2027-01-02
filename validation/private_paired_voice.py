@@ -922,7 +922,9 @@ def _normalize_completion_status(resp: dict) -> tuple[str, str | None]:
 
     # An explicit unknown, malformed or contradictory reply cannot be upgraded
     # to a completed generation merely because another field says "stop".
-    supplied = [value for value in (raw_status, raw_reason) if value is not None]
+    # The gateway's own word for it is ``provider_completion_status``.
+    supplied = [value for value in (raw_status, raw_reason, resp.get("provider_completion_status"))
+                if value is not None]
     statuses = {normalize(value) for value in supplied}
     status = next(iter(statuses)) if len(statuses) == 1 else "unknown"
     return status, reason_str
@@ -989,12 +991,22 @@ def _validate_consult_response(req: dict, resp: dict) -> ConsultResult:
     if "seed" in expected_params and params.get("seed") != expected_params["seed"]:
         raise Hold("Gateway consultation seed mismatch")
 
+    # A setting the provider ignored means the arms were not run as requested.
+    unapplied = resp.get("unapplied_parameters")
+    if unapplied not in (None, []):
+        raise Hold("Gateway consultation did not apply every requested parameter")
+
+    # The live gateway answers "exact" and a boolean "the provider named its
+    # model"; a caller-supplied response may carry True and the model's name.
     model_match = resp.get("model_match")
-    if "model_match" in resp:
-        if type(model_match) is not bool or model_match is not True:
-            raise Hold("Gateway consultation model_match is not True")
+    if "model_match" in resp and model_match is not True and model_match != "exact":
+        raise Hold("Gateway consultation model_match is not exact")
     model_reported = resp.get("model_reported")
-    if model_reported is not None and (not isinstance(model_reported, str) or not model_reported.strip()):
+    if model_reported is True:
+        model_reported = model
+    elif model_reported is False:
+        raise Hold("Gateway consultation provider did not report its model")
+    elif model_reported is not None and (not isinstance(model_reported, str) or not model_reported.strip()):
         raise Hold("Gateway consultation model_reported is invalid")
 
     raw_text = resp.get("text")
@@ -1030,7 +1042,7 @@ def _validate_consult_response(req: dict, resp: dict) -> ConsultResult:
         provider=provider,
         model=model,
         model_reported=model_reported.strip() if isinstance(model_reported, str) else None,
-        model_match=model_match if isinstance(model_match, bool) else None,
+        model_match=True if "model_match" in resp else None,
         model_digest=model_digest,
         prompt_tokens=prompt_tokens,
         generated_tokens=generated_tokens,
