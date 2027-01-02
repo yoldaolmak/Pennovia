@@ -1470,3 +1470,103 @@ def test_generator_auto_fails_closed_without_configured_backend(monkeypatch):
         generator.generate(VoiceProfile(language="en"), "story", "A topic", backend="auto")
     with pytest.raises(ValueError, match="Unknown backend: ollama"):
         generator.generate(VoiceProfile(language="en"), "story", "A topic", backend="ollama")
+
+
+def test_preregistered_role_task_plan_matched_and_blind(tmp_path, monkeypatch):
+    from validation import private_paired_voice as trial
+
+    for name in (*CI_ENV_VARS, "GITHUB_WORKSPACE"):
+        monkeypatch.delenv(name, raising=False)
+    cand = tmp_path / "candidate"
+    cand.mkdir()
+    memberships = _three_profile_memberships()
+    manifest, digest = _candidate(cand, memberships=memberships)
+    loaded, documents = _load_candidate(cand, manifest, digest)
+    _, holdouts, _ = _split(loaded, documents)
+    hierarchy, hierarchy_digest = _write_hierarchy(
+        tmp_path, {"parent-a": ["parent-a", "mode-a"], "parent-b": ["parent-b"]},
+    )
+    rubric = {key: {"min_score": 3, "min_delta_vs_neutral": 0,
+                    "min_delta_vs_independent": 0}
+              for key in trial.ROLE_TASK_DIMENSIONS}
+    tasks = {}
+    for index, (role, heldout) in enumerate(holdouts.items()):
+        tasks[role] = {
+            "brief": f"Sentetik görev {index}; denetimli örnek metin.",
+            "editorial_job": f"Editoryal iş {index}",
+            "experience_boundary": "Gerçek kişisel deneyim iddiası yok.",
+            "holdout_source_id": heldout,
+            "fact_packet": {"facts": [{
+                "claim": f"Sentetik olgu numarası {index}",
+                "source_url": "https://example.com/synthetic-test",
+                "source_excerpt": f"Sadece bir sentetik olgu örneği {index}."
+            }]},
+        }
+    plan = {"schema": "pennovia.private_role_task_plan.v1", "rubric": rubric, "tasks": tasks}
+    plan_path = tmp_path / "role-tasks.json"
+    raw = json.dumps(plan).encode()
+    plan_path.write_bytes(raw)
+    pin = hashlib.sha256(raw).hexdigest()
+    assert trial._load_role_task_plan(plan_path, pin, holdouts) == plan
+    with pytest.raises(Hold, match="SHA-256"):
+        trial._load_role_task_plan(plan_path, "0" * 64, holdouts)
+    changed = json.loads(raw)
+    changed["tasks"].pop(next(iter(holdouts)))
+    invalid = json.dumps(changed).encode()
+    plan_path.write_bytes(invalid)
+    with pytest.raises(Hold, match="all and only"):
+        trial._load_role_task_plan(plan_path, hashlib.sha256(invalid).hexdigest(), holdouts)
+    changed = json.loads(raw)
+    changed["tasks"][next(iter(holdouts))]["holdout_source_id"] = "wp_post_999"
+    invalid = json.dumps(changed).encode()
+    plan_path.write_bytes(invalid)
+    with pytest.raises(Hold, match="holdout"):
+        trial._load_role_task_plan(plan_path, hashlib.sha256(invalid).hexdigest(), holdouts)
+    plan_path.write_bytes(raw)
+
+    prepared = tmp_path / "prepared-role-tasks"
+    main([
+        "--candidate", str(cand), "--manifest", str(manifest), "--manifest-sha256", digest,
+        "--role-hierarchy", str(hierarchy), "--role-hierarchy-sha256", hierarchy_digest,
+        "--role-task-plan", str(plan_path), "--role-task-plan-sha256", pin,
+        "--provider", "groq", "--model", "openai/gpt-oss-120b",
+        "--output", str(prepared), "--attest", "--prepare-only",
+    ], transport=lambda req: pytest.fail("prepare-only must not call transport"))
+    req_path = prepared / "prepared-requests.json"
+    state_path = prepared / "prepared-state.json"
+    request_doc = json.loads(req_path.read_bytes())
+    state = json.loads(state_path.read_bytes())
+    assert request_doc["role_task_plan_sha256"] == state["role_task_plan_sha256"] == pin
+    requests = request_doc["requests"]
+    topics = set()
+    for item in state["items"]:
+        matched = [r for r in requests if r["item_id"] == item["triplet_id"]]
+        assert len(matched) == 3
+        assert {r["prompt"] for r in matched} == {item["task_topic"]}
+        assert sorted("Sentence rhythm:" in r["system"] for r in matched) == [False, True, True]
+        topics.add(item["task_topic"])
+    assert len(topics) == len(holdouts)
+
+    responses = tmp_path / "responses.json"
+    responses.write_text(json.dumps([_gateway_response(
+        req, _turkish_draft(f"taslak{i}") + " [F1]",
+        receipt_id=f"role-rcpt-{i}",
+    ) for i, req in enumerate(requests)]), encoding="utf-8")
+    response_pin = hashlib.sha256(responses.read_bytes()).hexdigest()
+    output = tmp_path / "role-review"
+    ingest = ["--prepared-dir", str(prepared), "--ingest-responses", str(responses),
+              "--responses-sha256", response_pin, "--attest"]
+    with pytest.raises(SystemExit) as error:
+        main([*ingest, "--output", str(tmp_path / "role-unpinned")])
+    assert error.value.code == 2
+    main([*ingest, "--output", str(output),
+          "--prepared-requests-sha256", hashlib.sha256(req_path.read_bytes()).hexdigest(),
+          "--prepared-state-sha256", hashlib.sha256(state_path.read_bytes()).hexdigest()],
+         transport=lambda req: pytest.fail("ingestion must not call transport"))
+    review = json.loads((output / "blind-review" / "review.json").read_bytes())
+    assert all("brief_file" in row and "job_suitability_1_to_5" in row for row in review["drafts"])
+    assert not (output / "blind-review" / "answer-key.json").exists()
+    evidence = json.loads((output / "evidence.json").read_bytes())
+    assert evidence["role_task_plan_sha256"] == pin
+    assert evidence["semantic_acceptance"] == "pending_independent_review"
+    assert evidence["preregistered_rubric"] == rubric
