@@ -5,16 +5,14 @@ in the repository. ``verify`` trusts no summary: it rebuilds the prompts with
 the code being released, matches every response to them, judges the drafts and
 writes and reads back the product's exports.
 
-Those checks show that the evidence fits this code, not who produced it: CI
-cannot query the gateway's receipts. The operator who ran the model therefore
-still pins the exact evidence bytes to the exact commit, outside the
-repository. Passing says nothing about narrative quality.
+Those checks show that the drafts fit this code, not who produced them: CI
+cannot query the gateway's receipts. They add to the operator's pinned receipt
+for the exact commit (``release_attestation``) and do not replace it. Passing
+says nothing about narrative quality.
 """
 import argparse
 import hashlib
-import hmac
 import json
-import os
 import re
 import sys
 from html import unescape
@@ -41,7 +39,6 @@ SCHEMA = "pennovia.live-model-evidence.v1"
 FIELDS = {"schema", "version", "provider", "model", "max_tokens", "temperature",
           "source_url", "source_sha256", "responses"}
 ARMS = ("guided", "neutral")
-PIN = "PENNOVIA_RELEASE_EVIDENCE_PIN"
 SYSTEM = (
     "Write one original English narrative scene with natural paragraphs, aiming for 180-260 words. "
     "Return only the draft. Follow the brief. Never invent real firsthand visits, interviews, "
@@ -61,18 +58,6 @@ def release_requests(book, provider, model, *, max_tokens, temperature):
                                          *prompts[arm], max_tokens=max_tokens, temperature=temperature, seed=None)
                   for arm in ARMS]
     return built
-
-
-def evidence_pin(raw, commit):
-    """What the operator stores in the repository variable for one release commit."""
-    if not isinstance(commit, str) or not re.fullmatch(r"[0-9a-f]{40}", commit):
-        raise ValueError("Expected the exact release commit")
-    return f"{commit}:{hashlib.sha256(raw).hexdigest()}"
-
-
-def verify_pin(raw, commit, pinned):
-    if not isinstance(pinned, str) or not hmac.compare_digest(pinned.encode(), evidence_pin(raw, commit).encode()):
-        raise ValueError("The operator did not pin this evidence to this commit")
 
 
 def verify_evidence(evidence, book, source_sha256):
@@ -121,7 +106,8 @@ def verify_evidence(evidence, book, source_sha256):
 def verify_exports(drafts, output):
     """Write each draft with the product's exporters and read every file back.
 
-    Only the amount of white space between words may differ.
+    Only the white space between words may differ. A PDF line may also break
+    inside a very long word, but words never run together.
     """
     for name, text in drafts.items():
         for fmt in ("txt", "html", "pdf"):
@@ -134,7 +120,9 @@ def verify_exports(drafts, output):
             expected = text if fmt == "txt" else f"{name}\n\n{text}"
             if fmt == "pdf":
                 expected = expected.translate(_PDF_EQUIVALENTS)
-            if found.split() != expected.split():
+            found, expected = found.split(), expected.split()
+            wrapped = fmt == "pdf" and len(found) > len(expected) and "".join(found) == "".join(expected)
+            if found != expected and not wrapped:
                 raise ValueError(f"The {fmt} export of {name} does not hold the complete draft")
 
 
@@ -150,10 +138,6 @@ def main(argv=None):
     verify = commands.add_parser("verify", help="Re-check committed evidence and the product's exports")
     verify.add_argument("--evidence", type=Path, required=True)
     verify.add_argument("--output", type=Path, required=True)
-    verify.add_argument("--commit", help=f"Release commit; requires the operator's pin in {PIN}")
-    pin = commands.add_parser("pin", help="Print the pin for one release commit")
-    pin.add_argument("--evidence", type=Path, required=True)
-    pin.add_argument("--commit", required=True)
     args = parser.parse_args(argv)
     try:
         if args.command == "prepare":
@@ -165,11 +149,6 @@ def main(argv=None):
                           ensure_ascii=False, indent=2)
             return 0
         raw = args.evidence.read_bytes()
-        if args.command == "pin":
-            print(evidence_pin(raw, args.commit))
-            return 0
-        if args.commit is not None:
-            verify_pin(raw, args.commit, os.environ.get(PIN))
         evidence = json.loads(raw, object_pairs_hook=_unique_keys)
         url = evidence.get("source_url") if isinstance(evidence, dict) else None
         if url not in (SOURCE, MIRROR):

@@ -14,9 +14,20 @@ Offline tests use synthetic responses. They verify adapter behavior, **not** liv
 
 The separate [Benchmark Contracts & Release Gate](../.github/workflows/live-model-release.yml) workflow runs `--source-only` authenticated benchmark checks (`validation/live_model.py --source-only` and `validation/paired_voice.py --source-only`) and verified response-contract tests in CI, without local Ollama installation or inference. Local Ollama runtime support and model cache seeding have been removed.
 
+The existing release check now accepts a redacted, exact-commit live-model receipt rather than an unconditional failure. After existing authorized private ActoNet evaluation, prepare the receipt locally without copying the corpus, drafts or answer key into Git:
+ 
+```bash
+python -m validation.release_attestation prepare \
+  --evidence /private/existing-run/evidence.json \
+  --commit <exact-candidate-commit> \
+  --output /private/new-redacted-receipt.json
+```
+
+A trusted repository operator supplies the exact JSON bytes in Actions variable `PENNOVIA_LIVE_MODEL_RECEIPT` and separately pins the command's printed SHA-256 in `PENNOVIA_LIVE_MODEL_RECEIPT_SHA256`. No model keys or corpus contents go to CI. The verifier rejects missing, duplicate, stale or malformed receipts, and the existing main CI and immutable tag checks remain. The trusted operator establishes authenticity of the private evidence; a digest alone is not a signature or proof of narrative quality. The receipt proves recorded execution, not independent editorial acceptance. Once the exact main commit is available, the existing workflow may be dispatched from main with those variables set; no release is issued by preparing a receipt. No claim of calibrated voice fidelity or factual correctness follows from synthetic CI checks. The bundled demo corpus is illustrative and is **not** used as an authenticated Twain sample.
+
 ### Release evidence
 
-A release needs real-model drafts that the released code can check again. The run uses public-domain writing only, so the drafts and the gateway's response records are public in [`release/live-model-evidence.json`](../release/live-model-evidence.json); the prompts are rebuilt from the code and the named source. To refresh them for a new version or after a prompt change:
+The receipt proves that a private run was recorded; it holds no draft to look at. A release therefore also needs real-model drafts that the released code can check again. The run uses public-domain writing only, so the drafts and the gateway's response records are public in [`release/live-model-evidence.json`](../release/live-model-evidence.json); the prompts are rebuilt from the code and the named source. To refresh them for a new version or after a prompt change:
 
 ```bash
 python -m validation.release_evidence prepare \
@@ -24,16 +35,11 @@ python -m validation.release_evidence prepare \
 # send each request once through the authorized model gateway, without fallback
 python -m validation.release_evidence verify \
   --evidence release/live-model-evidence.json --output checked/
-# once the release commit is on main
-python -m validation.release_evidence pin \
-  --evidence release/live-model-evidence.json --commit <exact-main-commit>
 ```
 
-The operator who ran the model stores that last line in the Actions variable `PENNOVIA_RELEASE_EVIDENCE_PIN`. The release job refuses evidence that is not pinned to its exact commit, so a change to the evidence file alone cannot open a release.
+`verify` runs in the release job before anything is built. It downloads the named source, rebuilds every prompt with the code being released and refuses evidence from other prompts, another version, another source text, a fallback, a provider that ignored a requested setting, or a reused receipt. Each draft must match its digest, be complete, in the right language and comparable in length. It then writes TXT, HTML and PDF with the product's own exporters and reads each file back word for word.
 
-`verify` runs in the release job before anything is built. It downloads the named source, rebuilds every prompt with the code being released and refuses evidence from other prompts, another version, another source text, a fallback, a provider that ignored a requested setting, or a reused receipt. Each draft must match its digest, be complete, in the right language and comparable in length. It then writes TXT, HTML and PDF with the product's own exporters and reads each file back in full.
-
-Limits: a receipt ID names a record held by the model gateway, which CI cannot query, so the origin of a draft rests on that record and the operator's pin. Passing does not show narrative quality. No private text, draft or receipt is part of this evidence. Private trials keep their own local evidence and are not a release condition.
+Limits: a receipt ID names a record held by the model gateway, which CI cannot query, so the origin of a draft rests on that record. The operator's receipt above stays required. Passing does not show narrative quality. No private text, draft or receipt is part of this evidence.
 
 The run of 2 January 2027 (`openai/gpt-oss-120b`, 4 calls) gave four complete drafts of 198 to 216 words. On the uncalibrated distance to the held-out chapter, the neutral draft was closer in **both** pairs (0.300 against 0.428, and 0.346 against 0.555). It shows that the pipeline works, **not** that guidance brings a draft closer to the author.
 

@@ -7,6 +7,8 @@ on:
       - validation/live_model.py
       - validation/paired_voice.py
       - validation/private_paired_voice.py
+      - validation/release_attestation.py
+      - tests/test_release_attestation.py
       - validation/release_evidence.py
       - tests/test_release_evidence.py
       - release/live-model-evidence.json
@@ -66,6 +68,7 @@ jobs:
           tests/test_provider_responses.py
           tests/test_generation_receipt.py
           tests/test_actonet_transport.py
+          tests/test_release_attestation.py
           tests/test_release_evidence.py
       - name: Archive source-only benchmark verification manifests
         if: always()
@@ -126,13 +129,15 @@ jobs:
           done
           echo "No successful main CI found for $GITHUB_SHA"
           exit 1
-      - name: Re-check the operator-pinned real-model drafts and their exports
+      - name: Verify external live-model attestation receipt
         env:
-          PENNOVIA_RELEASE_EVIDENCE_PIN: ${{ vars.PENNOVIA_RELEASE_EVIDENCE_PIN }}
+          PENNOVIA_LIVE_MODEL_RECEIPT: ${{ vars.PENNOVIA_LIVE_MODEL_RECEIPT }}
+          PENNOVIA_LIVE_MODEL_RECEIPT_SHA256: ${{ vars.PENNOVIA_LIVE_MODEL_RECEIPT_SHA256 }}
+        run: python -m validation.release_attestation verify --commit "$GITHUB_SHA"
+      - name: Re-check real-model drafts and their exports
         run: |
           python -m pip install -e .
           python -m validation.release_evidence verify \
-            --commit "$GITHUB_SHA" \
             --evidence release/live-model-evidence.json \
             --output "$RUNNER_TEMP/release-evidence"
       - name: Archive the re-checked drafts, exports and summary

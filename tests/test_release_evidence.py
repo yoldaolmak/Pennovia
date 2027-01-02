@@ -122,25 +122,11 @@ def test_release_job_checks_the_evidence_before_it_builds():
     workflow = (ROOT / ".github/workflows/live-model-release.yml").read_text(encoding="utf-8")
     job = workflow[workflow.index("\n  release:"):]
     assert job.index("validation.release_evidence verify") < job.index("python -m build") < job.index("gh release create")
-    assert '--commit "$GITHUB_SHA"' in job and "vars.PENNOVIA_RELEASE_EVIDENCE_PIN" in job
+    assert job.index("validation.release_attestation verify --commit") < job.index("python -m build")
 
 
-def test_release_needs_the_operators_pin_for_this_evidence_and_commit(tmp_path, monkeypatch, capsys):
-    path = ROOT / "release/live-model-evidence.json"
-    raw, commit = path.read_bytes(), "a" * 40
-    monkeypatch.setattr(release, "_download_source", lambda *_: pytest.fail("unpinned evidence was used"))
-    other = release.evidence_pin(raw, "b" * 40)
-    for pin in (None, "", commit, other, release.evidence_pin(raw + b" ", commit)):
-        if pin is None:
-            monkeypatch.delenv(release.PIN, raising=False)
-        else:
-            monkeypatch.setenv(release.PIN, pin)
-        arguments = ["verify", "--evidence", str(path), "--output", str(tmp_path / "out"), "--commit", commit]
-        assert release.main(arguments) == 1
-        assert "did not pin" in capsys.readouterr().err
-    release.verify_pin(raw, commit, release.evidence_pin(raw, commit))
-    with pytest.raises(ValueError, match="exact release commit"):
-        release.evidence_pin(raw, "main")
+def test_long_word_may_wrap_in_pdf(tmp_path):
+    release.verify_exports({"link": "See https://example.org/" + "a" * 160 + " for more."}, tmp_path)
 
 
 def test_pdf_export_keeps_turkish_letters(tmp_path):
