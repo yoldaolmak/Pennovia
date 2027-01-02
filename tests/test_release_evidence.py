@@ -99,11 +99,16 @@ def test_prompt_change_makes_old_evidence_stale(monkeypatch):
         release.verify_evidence(evidence, book, DIGEST)
 
 
-def test_lossy_export_is_refused(tmp_path, monkeypatch):
+@pytest.mark.parametrize("damage", [
+    lambda text: text[:-40],
+    lambda text: text.replace("“", "").replace(",", ""),
+    lambda text: text.replace("the ", "the", 1),
+])
+def test_lossy_export_is_refused(tmp_path, monkeypatch, damage):
     monkeypatch.setattr(release, "save_local",
-                        lambda text, title, fmt, folder: save_local(text[:-40], title, fmt, folder))
+                        lambda text, title, fmt, folder: save_local(damage(text), title, fmt, folder))
     with pytest.raises(ValueError, match="complete draft"):
-        release.verify_exports({"release-1-guided": _committed()["responses"][0]["text"]}, tmp_path)
+        release.verify_exports({"release-1-neutral": _committed()["responses"][1]["text"]}, tmp_path)
 
 
 def test_committed_evidence_holds_intact_drafts_for_this_version():
@@ -117,7 +122,25 @@ def test_release_job_checks_the_evidence_before_it_builds():
     workflow = (ROOT / ".github/workflows/live-model-release.yml").read_text(encoding="utf-8")
     job = workflow[workflow.index("\n  release:"):]
     assert job.index("validation.release_evidence verify") < job.index("python -m build") < job.index("gh release create")
-    assert "vars." not in workflow
+    assert '--commit "$GITHUB_SHA"' in job and "vars.PENNOVIA_RELEASE_EVIDENCE_PIN" in job
+
+
+def test_release_needs_the_operators_pin_for_this_evidence_and_commit(tmp_path, monkeypatch, capsys):
+    path = ROOT / "release/live-model-evidence.json"
+    raw, commit = path.read_bytes(), "a" * 40
+    monkeypatch.setattr(release, "_download_source", lambda *_: pytest.fail("unpinned evidence was used"))
+    other = release.evidence_pin(raw, "b" * 40)
+    for pin in (None, "", commit, other, release.evidence_pin(raw + b" ", commit)):
+        if pin is None:
+            monkeypatch.delenv(release.PIN, raising=False)
+        else:
+            monkeypatch.setenv(release.PIN, pin)
+        arguments = ["verify", "--evidence", str(path), "--output", str(tmp_path / "out"), "--commit", commit]
+        assert release.main(arguments) == 1
+        assert "did not pin" in capsys.readouterr().err
+    release.verify_pin(raw, commit, release.evidence_pin(raw, commit))
+    with pytest.raises(ValueError, match="exact release commit"):
+        release.evidence_pin(raw, "main")
 
 
 def test_pdf_export_keeps_turkish_letters(tmp_path):

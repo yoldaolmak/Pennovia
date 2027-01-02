@@ -16,7 +16,7 @@ The separate [Benchmark Contracts & Release Gate](../.github/workflows/live-mode
 
 ### Release evidence
 
-A release needs real-model drafts that the released code can check again. The run uses public-domain writing only, so the complete requests and drafts are public in [`release/live-model-evidence.json`](../release/live-model-evidence.json). To refresh them for a new version or after a prompt change:
+A release needs real-model drafts that the released code can check again. The run uses public-domain writing only, so the drafts and the gateway's response records are public in [`release/live-model-evidence.json`](../release/live-model-evidence.json); the prompts are rebuilt from the code and the named source. To refresh them for a new version or after a prompt change:
 
 ```bash
 python -m validation.release_evidence prepare \
@@ -24,11 +24,16 @@ python -m validation.release_evidence prepare \
 # send each request once through the authorized model gateway, without fallback
 python -m validation.release_evidence verify \
   --evidence release/live-model-evidence.json --output checked/
+# once the release commit is on main
+python -m validation.release_evidence pin \
+  --evidence release/live-model-evidence.json --commit <exact-main-commit>
 ```
+
+The operator who ran the model stores that last line in the Actions variable `PENNOVIA_RELEASE_EVIDENCE_PIN`. The release job refuses evidence that is not pinned to its exact commit, so a change to the evidence file alone cannot open a release.
 
 `verify` runs in the release job before anything is built. It downloads the named source, rebuilds every prompt with the code being released and refuses evidence from other prompts, another version, another source text, a fallback, a provider that ignored a requested setting, or a reused receipt. Each draft must match its digest, be complete, in the right language and comparable in length. It then writes TXT, HTML and PDF with the product's own exporters and reads each file back in full.
 
-Limits: a receipt ID names a record held by the model gateway, which CI cannot query, so the origin of a draft rests on that record. Passing does not show narrative quality. No private text, draft or receipt is part of this evidence. Private trials keep their own local evidence and are not a release condition.
+Limits: a receipt ID names a record held by the model gateway, which CI cannot query, so the origin of a draft rests on that record and the operator's pin. Passing does not show narrative quality. No private text, draft or receipt is part of this evidence. Private trials keep their own local evidence and are not a release condition.
 
 The run of 2 January 2027 (`openai/gpt-oss-120b`, 4 calls) gave four complete drafts of 198 to 216 words. On the uncalibrated distance to the held-out chapter, the neutral draft was closer in **both** pairs (0.300 against 0.428, and 0.346 against 0.555). It shows that the pipeline works, **not** that guidance brings a draft closer to the author.
 
