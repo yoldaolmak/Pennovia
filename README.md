@@ -70,6 +70,8 @@ pennovia demo
 
 Without provider credentials, the demo uses **labeled mock output**.
 
+To try Turkish prose, [`examples/avalon`](examples/avalon/README.md) holds four published travel articles under their own licence (CC BY-NC-ND 4.0, not MIT).
+
 The bundled demo corpus is **illustrative fiction**, not authenticated historical writing. The real-model experiment below uses original public-domain text from Project Gutenberg.
 
 ## Tested with a real model
