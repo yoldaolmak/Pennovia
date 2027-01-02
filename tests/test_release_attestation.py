@@ -7,6 +7,7 @@ import pytest
 from validation.release_attestation import make_receipt, verify_receipt
 
 COMMIT = "a" * 40
+PUBLIC = b"public drafts"
 
 
 def _pin(raw):
@@ -37,8 +38,8 @@ def _sample():
 
 
 def test_redacted_exact_commit_receipt():
-    receipt = make_receipt(_sample(), COMMIT)
-    result = verify_receipt(receipt, _pin(receipt), COMMIT)
+    receipt = make_receipt(_sample(), COMMIT, PUBLIC)
+    result = verify_receipt(receipt, _pin(receipt), COMMIT, PUBLIC)
     assert result["actual_model_calls"] == 3
     assert result["evidence_sha256"] == _pin(_sample())
     assert b"PRIVATE" not in receipt
@@ -53,23 +54,25 @@ def test_redacted_exact_commit_receipt():
     {"status": "source_only"},
     {"evidence_sha256": ""},
     {"manifest_sha256": None},
+    {"public_evidence_sha256": ""},
+    {"schema": "pennovia.live-model-attestation.v1"},
 ])
 def test_reject_malformed_even_when_pin_matches(change):
-    receipt = json.loads(make_receipt(_sample(), COMMIT))
+    receipt = json.loads(make_receipt(_sample(), COMMIT, PUBLIC))
     receipt.update(change)
     raw = json.dumps(receipt).encode("utf-8")
     with pytest.raises(ValueError):
-        verify_receipt(raw, _pin(raw), COMMIT)
+        verify_receipt(raw, _pin(raw), COMMIT, PUBLIC)
 
 
 def test_reject_missing_wrong_pin_and_stale_commit():
-    raw = make_receipt(_sample(), COMMIT)
+    raw = make_receipt(_sample(), COMMIT, PUBLIC)
     for broken, pin, commit in [(b"", _pin(raw), COMMIT),
                                  (raw, "", COMMIT),
                                  (raw, "0" * 64, COMMIT),
                                  (raw, _pin(raw), "c" * 40)]:
         with pytest.raises(ValueError):
-            verify_receipt(broken, pin, commit)
+            verify_receipt(broken, pin, commit, PUBLIC)
 
 
 def test_reject_duplicate_execution_id():
@@ -77,4 +80,10 @@ def test_reject_duplicate_execution_id():
     arms = sample["triplets"]["private-profile"]["arms"]
     arms["hierarchy"]["receipt_id"] = arms["neutral"]["receipt_id"]
     with pytest.raises(ValueError, match="Duplicate model call"):
-        make_receipt(json.dumps(sample).encode("utf-8"), COMMIT)
+        make_receipt(json.dumps(sample).encode("utf-8"), COMMIT, PUBLIC)
+
+
+def test_public_drafts_changed_after_the_pin_are_refused():
+    raw = make_receipt(_sample(), COMMIT, PUBLIC)
+    with pytest.raises(ValueError, match="did not pin these public drafts"):
+        verify_receipt(raw, _pin(raw), COMMIT, PUBLIC + b" rewritten")

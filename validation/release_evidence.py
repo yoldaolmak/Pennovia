@@ -6,9 +6,9 @@ the code being released, matches every response to them, judges the drafts and
 writes and reads back the product's exports.
 
 Those checks show that the drafts fit this code, not who produced them: CI
-cannot query the gateway's receipts. They add to the operator's pinned receipt
-for the exact commit (``release_attestation``) and do not replace it. Passing
-says nothing about narrative quality.
+cannot query the gateway's receipts. The operator's pinned receipt for the
+exact commit (``release_attestation``) covers these drafts too. Passing says
+nothing about narrative quality.
 """
 import argparse
 import hashlib
@@ -39,6 +39,7 @@ SCHEMA = "pennovia.live-model-evidence.v1"
 FIELDS = {"schema", "version", "provider", "model", "max_tokens", "temperature",
           "source_url", "source_sha256", "responses"}
 ARMS = ("guided", "neutral")
+LONG_WORD = 60  # a longer word may not fit one PDF line
 SYSTEM = (
     "Write one original English narrative scene with natural paragraphs, aiming for 180-260 words. "
     "Return only the draft. Follow the brief. Never invent real firsthand visits, interviews, "
@@ -103,11 +104,25 @@ def verify_evidence(evidence, book, source_sha256):
              "model_calls": len(results), "comparisons": comparisons})
 
 
+def _same_words(found, expected, *, may_wrap):
+    rest = iter(found)
+    for word in expected:
+        part = next(rest, "")
+        while may_wrap and len(word) > LONG_WORD and part != word and word.startswith(part):
+            more = next(rest, "")
+            if not more:
+                return False
+            part += more
+        if part != word:
+            return False
+    return next(rest, None) is None
+
+
 def verify_exports(drafts, output):
     """Write each draft with the product's exporters and read every file back.
 
     Only the white space between words may differ. A PDF line may also break
-    inside a very long word, but words never run together.
+    inside a word too long for it; no other word may be split or joined.
     """
     for name, text in drafts.items():
         for fmt in ("txt", "html", "pdf"):
@@ -120,9 +135,7 @@ def verify_exports(drafts, output):
             expected = text if fmt == "txt" else f"{name}\n\n{text}"
             if fmt == "pdf":
                 expected = expected.translate(_PDF_EQUIVALENTS)
-            found, expected = found.split(), expected.split()
-            wrapped = fmt == "pdf" and len(found) > len(expected) and "".join(found) == "".join(expected)
-            if found != expected and not wrapped:
+            if not _same_words(found.split(), expected.split(), may_wrap=fmt == "pdf"):
                 raise ValueError(f"The {fmt} export of {name} does not hold the complete draft")
 
 

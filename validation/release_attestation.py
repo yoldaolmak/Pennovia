@@ -3,6 +3,7 @@
 Private source text, drafts and review files never enter GitHub Actions.
 The repository's trusted operator pins the exact redacted receipt bytes
 separately from the JSON payload; a hash alone is not origin authentication.
+The same pin covers the public drafts that the release job checks again.
 """
 import argparse
 import hashlib
@@ -13,7 +14,7 @@ import re
 import sys
 from pathlib import Path
 
-SCHEMA = "pennovia.live-model-attestation.v1"
+SCHEMA = "pennovia.live-model-attestation.v2"
 SHA256 = re.compile(r"[0-9a-f]{64}")
 COMMIT = re.compile(r"[0-9a-f]{40}")
 
@@ -46,7 +47,7 @@ def _read_json(raw):
     return result
 
 
-def make_receipt(evidence_bytes, commit):
+def make_receipt(evidence_bytes, commit, public_evidence):
     """Project existing local experiment evidence; never include private text or IDs."""
     if not isinstance(commit, str) or not COMMIT.fullmatch(commit):
         raise ValueError("Expected exact candidate commit")
@@ -81,17 +82,18 @@ def make_receipt(evidence_bytes, commit):
         "commit_sha": commit,
         "manifest_sha256": _digest(data.get("manifest_sha256"), "manifest_sha256"),
         "evidence_sha256": hashlib.sha256(evidence_bytes).hexdigest(),
+        "public_evidence_sha256": hashlib.sha256(public_evidence).hexdigest(),
         "provider": provider,
         "model": model,
         "actual_model_calls": len(calls),
         "calls": calls,
     }
     raw = json.dumps(receipt, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("ascii")
-    verify_receipt(raw, hashlib.sha256(raw).hexdigest(), commit)
+    verify_receipt(raw, hashlib.sha256(raw).hexdigest(), commit, public_evidence)
     return raw
 
 
-def verify_receipt(raw, pinned_sha256, commit):
+def verify_receipt(raw, pinned_sha256, commit, public_evidence):
     """Check the existing real-model gate; do not mistake it for quality acceptance."""
     if not raw or not hmac.compare_digest(hashlib.sha256(raw).hexdigest(),
                                           _digest(pinned_sha256, "operator-pinned receipt SHA-256")):
@@ -100,13 +102,15 @@ def verify_receipt(raw, pinned_sha256, commit):
         raise ValueError("Expected exact candidate commit")
     receipt = _read_json(raw)
     required = {"schema", "status", "commit_sha", "manifest_sha256", "evidence_sha256",
-                "provider", "model", "actual_model_calls", "calls"}
+                "public_evidence_sha256", "provider", "model", "actual_model_calls", "calls"}
     if set(receipt) != required or receipt["schema"] != SCHEMA or receipt["status"] != "real_model_executed":
         raise ValueError("Invalid live-model receipt contract")
     if receipt["commit_sha"] != commit:
         raise ValueError("Receipt belongs to a different commit")
-    for field in ("manifest_sha256", "evidence_sha256"):
+    for field in ("manifest_sha256", "evidence_sha256", "public_evidence_sha256"):
         _digest(receipt[field], field)
+    if receipt["public_evidence_sha256"] != hashlib.sha256(public_evidence).hexdigest():
+        raise ValueError("The operator did not pin these public drafts")
     for field in ("provider", "model"):
         _identifier(receipt[field], field)
     calls = receipt["calls"]
@@ -136,19 +140,21 @@ def main():
     prepare.add_argument("--evidence", type=Path, required=True)
     prepare.add_argument("--commit", required=True)
     prepare.add_argument("--output", type=Path, required=True)
+    prepare.add_argument("--public-evidence", type=Path, required=True)
     verify = sub.add_parser("verify")
     verify.add_argument("--commit", required=True)
+    verify.add_argument("--public-evidence", type=Path, required=True)
     args = parser.parse_args()
     try:
         if args.command == "prepare":
-            raw = make_receipt(args.evidence.read_bytes(), args.commit)
+            raw = make_receipt(args.evidence.read_bytes(), args.commit, args.public_evidence.read_bytes())
             with args.output.open("xb") as out:
                 out.write(raw)
             print(hashlib.sha256(raw).hexdigest())
         else:
             raw = os.environ.get("PENNOVIA_LIVE_MODEL_RECEIPT", "").encode("utf-8")
             pin = os.environ.get("PENNOVIA_LIVE_MODEL_RECEIPT_SHA256", "")
-            verify_receipt(raw, pin, args.commit)
+            verify_receipt(raw, pin, args.commit, args.public_evidence.read_bytes())
             print("Exact-commit live-model execution receipt verified.")
     except (ValueError, OSError) as exc:
         print(f"Live-model receipt not accepted: {exc}", file=sys.stderr)

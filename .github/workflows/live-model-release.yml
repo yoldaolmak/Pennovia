@@ -133,7 +133,9 @@ jobs:
         env:
           PENNOVIA_LIVE_MODEL_RECEIPT: ${{ vars.PENNOVIA_LIVE_MODEL_RECEIPT }}
           PENNOVIA_LIVE_MODEL_RECEIPT_SHA256: ${{ vars.PENNOVIA_LIVE_MODEL_RECEIPT_SHA256 }}
-        run: python -m validation.release_attestation verify --commit "$GITHUB_SHA"
+        run: >
+          python -m validation.release_attestation verify --commit "$GITHUB_SHA"
+          --public-evidence release/live-model-evidence.json
       - name: Re-check real-model drafts and their exports
         run: |
           python -m pip install -e .

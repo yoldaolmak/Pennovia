@@ -102,6 +102,7 @@ def test_prompt_change_makes_old_evidence_stale(monkeypatch):
 @pytest.mark.parametrize("damage", [
     lambda text: text[:-40],
     lambda text: text.replace("“", "").replace(",", ""),
+    lambda text: text.replace("the market", "them ar k et", 1),
     lambda text: text.replace("the ", "the", 1),
 ])
 def test_lossy_export_is_refused(tmp_path, monkeypatch, damage):
